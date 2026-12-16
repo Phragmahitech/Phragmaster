@@ -1,0 +1,231 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+using P = PhragmasterAudioProcessor;
+
+juce::StringArray PhragmasterAudioProcessor::crossoverNames()
+{
+    juce::StringArray names;
+    for (auto f : phragmaster::crossoverFrequencies)
+        names.add (juce::String (juce::roundToInt (f)) + " Hz");
+    return names;
+}
+
+juce::AudioProcessorValueTreeState::ParameterLayout PhragmasterAudioProcessor::createParameterLayout()
+{
+    juce::AudioProcessorValueTreeState::ParameterLayout layout;
+    const auto percent = juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return juce::String (v, 0) + " %"; })
+                                                              .withLabel ("%");
+    const auto db = juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
+                                                         { return (v > 0.05f ? "+" : "") + juce::String (v, 1) + " dB"; })
+                                                         .withLabel ("dB");
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { characterId, 1 }, "Character",
+                                                             juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 50.0f, percent));
+    layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { lowFocusId, 1 }, "Low Focus",
+                                                             juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 50.0f, percent));
+    layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { crossoverId, 1 }, "Crossover", crossoverNames(), 2));
+    layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { trimId, 1 }, "Trim",
+                                                             juce::NormalisableRange<float> (-12.0f, 12.0f, 0.1f), 0.0f, db));
+    layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { deltaId, 1 }, "Delta", false));
+    layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { bypassId, 1 }, "Bypass", false));
+    return layout;
+}
+
+//==============================================================================
+// Points de départ d'usine (réglés sur des mesures, pas encore à l'oreille)
+namespace
+{
+    struct FactoryPreset
+    {
+        const char* name;
+        std::vector<std::pair<juce::String, float>> values;   // le reste : valeur par défaut
+    };
+
+    const std::vector<FactoryPreset>& factoryPresets()
+    {
+        static const std::vector<FactoryPreset> list {
+            { "DEFAULT", {} },
+            { "LIGHT TOUCH", { { "character", 25.0f }, { "lowFocus", 50.0f } } },
+            { "PHRAGMA", { { "character", 65.0f }, { "lowFocus", 75.0f } } },
+            { "FULL", { { "character", 100.0f }, { "lowFocus", 100.0f } } },
+            { "LOW FOCUS ONLY", { { "character", 0.0f }, { "lowFocus", 100.0f } } },
+            { "CHARACTER ONLY", { { "character", 60.0f }, { "lowFocus", 0.0f } } },
+        };
+        return list;
+    }
+}
+
+int PhragmasterAudioProcessor::getNumFactoryPresets()                  { return (int) factoryPresets().size(); }
+juce::String PhragmasterAudioProcessor::getFactoryPresetName (int i)   { return factoryPresets()[(size_t) juce::jlimit (0, getNumFactoryPresets() - 1, i)].name; }
+
+void PhragmasterAudioProcessor::applyFactory (int index)
+{
+    const auto& preset = factoryPresets()[(size_t) juce::jlimit (0, getNumFactoryPresets() - 1, index)];
+    const auto excluded = transientParameters();
+
+    for (auto* p : getParameters())
+    {
+        auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p);
+        if (ranged == nullptr || excluded.contains (ranged->getParameterID()))
+            continue;
+
+        float normalised = ranged->getDefaultValue();
+        for (const auto& [id, value] : preset.values)
+            if (id == ranged->getParameterID())
+                normalised = ranged->convertTo0to1 (value);
+
+        ranged->beginChangeGesture();
+        ranged->setValueNotifyingHost (normalised);
+        ranged->endChangeGesture();
+    }
+}
+
+int PhragmasterAudioProcessor::matchingFactory() const
+{
+    const auto excluded = transientParameters();
+
+    for (int i = 0; i < getNumFactoryPresets(); ++i)
+    {
+        const auto& preset = factoryPresets()[(size_t) i];
+        bool same = true;
+
+        for (auto* p : getParameters())
+        {
+            auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p);
+            if (ranged == nullptr || excluded.contains (ranged->getParameterID()))
+                continue;
+
+            float target = ranged->getDefaultValue();
+            for (const auto& [id, value] : preset.values)
+                if (id == ranged->getParameterID())
+                    target = ranged->convertTo0to1 (value);
+
+            if (std::abs (ranged->getValue() - target) > 1.0e-4f)
+            {
+                same = false;
+                break;
+            }
+        }
+
+        if (same)
+            return i;
+    }
+    return -1;
+}
+
+PresetLibrary::Factory PhragmasterAudioProcessor::makeFactory()
+{
+    return { [] { return getNumFactoryPresets(); },
+             [] (int i) { return getFactoryPresetName (i); },
+             [this] (int i) { applyFactory (i); },
+             [this] { return matchingFactory(); } };
+}
+
+//==============================================================================
+PhragmasterAudioProcessor::PhragmasterAudioProcessor()
+    : AudioProcessor (BusesProperties().withInput ("Input", juce::AudioChannelSet::stereo(), true)
+                                       .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "Phragmaster", createParameterLayout()),
+      presets (apvts, "Phragmaster", ".phmpreset", makeFactory(), transientParameters(), "UNTITLED")
+{
+    presets.restoreFromState();   // projet neuf : DEFAULT
+}
+
+bool PhragmasterAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    const auto in = layouts.getMainInputChannelSet(), out = layouts.getMainOutputChannelSet();
+    return in == out && (out == juce::AudioChannelSet::stereo() || out == juce::AudioChannelSet::mono());
+}
+
+void PhragmasterAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
+{
+    engine.prepare (sampleRate, samplesPerBlock);
+    setLatencySamples (engine.getLatency());
+}
+
+void PhragmasterAudioProcessor::reset()
+{
+    engine.reset();
+}
+
+void PhragmasterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+    const int n = buffer.getNumSamples();
+    const int numCh = juce::jmin (getTotalNumInputChannels(), buffer.getNumChannels());
+    if (n == 0 || numCh == 0)
+        return;
+
+    phragmaster::Settings s;
+    s.character = apvts.getRawParameterValue (characterId)->load() * 0.01f;
+    s.lowFocus  = apvts.getRawParameterValue (lowFocusId)->load() * 0.01f;
+    s.crossover = (int) apvts.getRawParameterValue (crossoverId)->load();
+    s.trimDb    = apvts.getRawParameterValue (trimId)->load();
+    s.delta     = apvts.getRawParameterValue (deltaId)->load() > 0.5f;
+    s.bypass    = apvts.getRawParameterValue (bypassId)->load() > 0.5f;
+
+    float* left = buffer.getWritePointer (0);
+    float* right = numCh > 1 ? buffer.getWritePointer (1) : nullptr;
+
+    float inPk = 0.0f;
+    for (int c = 0; c < numCh; ++c)
+        inPk = juce::jmax (inPk, buffer.getMagnitude (c, 0, n));
+
+    if (right != nullptr)
+    {
+        engine.process (left, right, n, s);
+    }
+    else
+    {
+        // Mono : les deux côtés reçoivent le même signal
+        float tmp[512];
+        for (int pos = 0; pos < n; pos += 512)
+        {
+            const int m = juce::jmin (512, n - pos);
+            std::memcpy (tmp, left + pos, sizeof (float) * (size_t) m);
+            engine.process (left + pos, tmp, m, s);
+        }
+    }
+
+    for (int c = numCh; c < buffer.getNumChannels(); ++c)
+        buffer.clear (c, 0, n);
+
+    float outPk = 0.0f;
+    for (int c = 0; c < numCh; ++c)
+        outPk = juce::jmax (outPk, buffer.getMagnitude (c, 0, n));
+
+    subCut.store (engine.getSubCutDb(), std::memory_order_relaxed);
+    harmonics.store (engine.getHarmonicsDb(), std::memory_order_relaxed);
+    inputPeak.store (juce::jmax (inputPeak.load (std::memory_order_relaxed), inPk), std::memory_order_relaxed);
+    outputPeak.store (juce::jmax (outputPeak.load (std::memory_order_relaxed), outPk), std::memory_order_relaxed);
+}
+
+//==============================================================================
+juce::AudioProcessorEditor* PhragmasterAudioProcessor::createEditor()
+{
+    return new PhragmasterAudioProcessorEditor (*this);
+}
+
+void PhragmasterAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    auto state = apvts.copyState();
+    if (const auto xml = state.createXml())
+        copyXmlToBinary (*xml, destData);
+}
+
+void PhragmasterAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    const auto xml = getXmlFromBinary (data, sizeInBytes);
+    if (xml != nullptr && xml->hasTagName (apvts.state.getType()))
+    {
+        apvts.replaceState (juce::ValueTree::fromXml (*xml));
+        presets.restoreFromState();
+    }
+}
+
+//==============================================================================
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new PhragmasterAudioProcessor();
+}

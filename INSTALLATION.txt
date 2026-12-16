@@ -1,0 +1,34 @@
+Phragmaster by Phragma - installation
+=====================================
+
+macOS (Apple Silicon et Intel, macOS 10.13 ou plus recent)
+----------------------------------------------------------
+1. Copie "Phragmaster.vst3" dans :
+       ~/Library/Audio/Plug-Ins/VST3/
+2. Le plugin n'est pas notarise par Apple : dans l'app Terminal,
+       xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/Phragmaster.vst3
+3. Relance ton DAW et rescanne les plugins.
+
+Windows (64 bits)
+-----------------
+1. Copie le DOSSIER "Phragmaster.vst3" dans C:\Program Files\Common Files\VST3\
+2. Relance ton DAW et rescanne les plugins.
+
+
+Utilisation
+-----------
+A mettre EN TETE de la chaine de master, avant clipper et limiteur, des le debut du mix.
+
+CHARACTER   Densite au-dessus de la coupure : saturation dont l'effet ne depend pas du
+            niveau d'entree, moins poussee pendant les attaques. Le bas n'y passe pas
+            (aucune intermodulation du kick et de la basse sur le reste).
+            Niveau compense automatiquement.
+LOW FOCUS   Mono sous la coupure (complet des 50 %), puis baisse du sub sous ~35 Hz
+            quand il depasse le corps du bas (55-130 Hz). Phase lineaire : les cretes
+            du kick ne montent pas.
+CROSSOVER   Frequence de separation bas / haut (100 a 200 Hz, 140 par defaut).
+TRIM        Gain de sortie.
+DELTA       N'ecouter que ce que Phragmaster ajoute ou retire.
+BYPASS      Contournement avec la latence gardee (comparaison au meme instant).
+
+Latence : environ 70 ms a 44,1 / 48 kHz (compensee par le DAW).
