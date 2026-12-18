@@ -81,9 +81,10 @@ static void testParameters()
     std::cout << "- parametres" << std::endl;
     auto p = makePlugin();
     auto& pm = asPm (*p);
-    for (auto* id : { Ids::characterId, Ids::lowFocusId, Ids::crossoverId, Ids::satModeId, Ids::phaseId, Ids::trimId, Ids::deltaId, Ids::bypassId })
+    for (auto* id : { Ids::characterId, Ids::lowFocusId, Ids::crossoverId, Ids::satModeId, Ids::phaseId, Ids::trimId, Ids::deltaId, Ids::bypassId,
+                      Ids::lowDriveId, Ids::lowClipId, Ids::balanceId, Ids::punchId, Ids::tailId, Ids::lowSoloId })
         check (pm.apvts.getParameter (id) != nullptr, juce::String ("parametre manquant : ") + id);
-    check (p->getParameters().size() == 8, "nombre de parametres : " + juce::String (p->getParameters().size()));
+    check (p->getParameters().size() == 14, "nombre de parametres : " + juce::String (p->getParameters().size()));
     check (std::abs (pm.apvts.getRawParameterValue (Ids::characterId)->load() - 50.0f) < 1.0e-4f, "CHARACTER par defaut 50 %");
     check (Ids::crossoverNames()[(int) pm.apvts.getRawParameterValue (Ids::crossoverId)->load()] == "140 Hz", "coupure par defaut 140 Hz");
     check (p->getLatencySamples() > 0, "latence non annoncee");
@@ -194,7 +195,8 @@ static void testEditor (const juce::File& outputDir)
         return;
 
     auto& facade = editor->getFacade();
-    for (auto* id : { "character", "lowFocus", "trim", "delta", "bypass", "crossover", "mode0", "mode4", "phaseLinear", "phaseNonLinear" })
+    for (auto* id : { "character", "lowFocus", "trim", "delta", "bypass", "crossover", "mode0", "mode4", "phaseLinear", "phaseNonLinear",
+                      "lowDrive", "lowClip", "balance", "punch", "tail", "lowSolo" })
         check (facade.findControl (id) != nullptr, juce::String ("controle manquant : ") + id);
 
     // Le bouton DELTA pilote le paramètre

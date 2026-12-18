@@ -53,7 +53,7 @@ class PhragmasterFacade final : public juce::Component,
                                 private juce::Timer
 {
 public:
-    static constexpr int width = 900, height = 540;
+    static constexpr int width = 900, height = 600;
 
     explicit PhragmasterFacade (PhragmasterAudioProcessor&);
     ~PhragmasterFacade() override;
@@ -80,7 +80,8 @@ private:
     PhragmasterLookAndFeel lookAndFeel;
 
     juce::Slider characterKnob, focusKnob, trimKnob;
-    juce::TextButton deltaButton { "DELTA" }, bypassButton { "BYPASS" }, crossoverButton { "140 Hz" };
+    juce::Slider driveKnob, clipKnob, balanceKnob, punchKnob, tailKnob;
+    juce::TextButton deltaButton { "DELTA" }, bypassButton { "BYPASS" }, soloButton { "LOW SOLO" }, crossoverButton { "140 Hz" };
     std::unique_ptr<juce::ParameterAttachment> crossoverAttachment, modeAttachment, phaseAttachment;
     juce::TextButton modeButtons[phragmaster::numSatModes];
     juce::TextButton phaseButtons[2];
@@ -90,6 +91,7 @@ private:
     std::vector<std::unique_ptr<APVTS::ButtonAttachment>> buttonAttachments;
 
     int crossoverIndex = 2;
+    float shownClip = 0.0f, shownCorr = 1.0f;
     float shownSub = 0.0f, shownHarm = -60.0f, inLevel = -60.0f, outLevel = -60.0f;
 
     // Barre des presets et de la taille : déclarée en dernier, détruite en premier.

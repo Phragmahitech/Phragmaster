@@ -38,6 +38,22 @@ juce::AudioProcessorValueTreeState::ParameterLayout PhragmasterAudioProcessor::c
     layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { phaseId, 1 }, "Phase", phaseNames(), 0));
     layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { trimId, 1 }, "Trim",
                                                              juce::NormalisableRange<float> (-12.0f, 12.0f, 0.1f), 0.0f, db));
+    const auto bip = juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
+                                                          { return (v > 0.05f ? "+" : "") + juce::String (v, 0) + " %"; }).withLabel ("%");
+    const auto bal = juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
+                                                          { return std::abs (v) < 0.5f ? juce::String ("CENTER")
+                                                                   : (v > 0.0f ? "BASS " : "KICK ") + juce::String (std::abs (v), 0) + " %"; });
+    layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { lowDriveId, 1 }, "Low Drive",
+                                                             juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f, percent));
+    layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { lowClipId, 1 }, "Low Clip",
+                                                             juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f, percent));
+    layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { balanceId, 1 }, "Kick / Bass Balance",
+                                                             juce::NormalisableRange<float> (-100.0f, 100.0f, 0.1f), 0.0f, bal));
+    layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { punchId, 1 }, "Low Punch",
+                                                             juce::NormalisableRange<float> (-100.0f, 100.0f, 0.1f), 0.0f, bip));
+    layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { tailId, 1 }, "Low Tail",
+                                                             juce::NormalisableRange<float> (-100.0f, 100.0f, 0.1f), 0.0f, bip));
+    layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { lowSoloId, 1 }, "Low Solo", false));
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { deltaId, 1 }, "Delta", false));
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { bypassId, 1 }, "Bypass", false));
     return layout;
@@ -65,6 +81,9 @@ namespace
             { "IRON WEIGHT", { { "character", 65.0f }, { "lowFocus", 60.0f }, { "satMode", 2.0f } } },
             { "CLIP PEAKS", { { "character", 60.0f }, { "lowFocus", 60.0f }, { "satMode", 4.0f } } },
             { "MIXING (LOW LATENCY)", { { "character", 50.0f }, { "lowFocus", 60.0f }, { "phase", 1.0f } } },
+            { "SMALL SPEAKERS", { { "character", 50.0f }, { "lowFocus", 60.0f }, { "lowDrive", 60.0f }, { "lowClip", 40.0f } } },
+            { "KICK TAME", { { "character", 50.0f }, { "lowFocus", 60.0f }, { "balance", 40.0f }, { "lowClip", 30.0f } } },
+            { "LOUD HI-TECH", { { "character", 65.0f }, { "lowFocus", 75.0f }, { "lowClip", 60.0f }, { "punch", 20.0f }, { "satMode", 4.0f } } },
             { "FULL", { { "character", 100.0f }, { "lowFocus", 100.0f } } },
             { "LOW FOCUS ONLY", { { "character", 0.0f }, { "lowFocus", 100.0f } } },
             { "CHARACTER ONLY", { { "character", 60.0f }, { "lowFocus", 0.0f } } },
@@ -182,6 +201,22 @@ void PhragmasterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, 
     s.satMode   = (int) apvts.getRawParameterValue (satModeId)->load();
     s.linearPhase = apvts.getRawParameterValue (phaseId)->load() < 0.5f;
     s.trimDb    = apvts.getRawParameterValue (trimId)->load();
+    s.lowDrive  = apvts.getRawParameterValue (lowDriveId)->load() * 0.01f;
+    s.lowClip   = apvts.getRawParameterValue (lowClipId)->load() * 0.01f;
+    s.balance   = apvts.getRawParameterValue (balanceId)->load() * 0.01f;
+    s.punch     = apvts.getRawParameterValue (punchId)->load() * 0.01f;
+    s.tail      = apvts.getRawParameterValue (tailId)->load() * 0.01f;
+    s.lowSolo   = apvts.getRawParameterValue (lowSoloId)->load() > 0.5f;
+
+    // Tempo et position de l'hôte (BALANCE se cale sur les temps)
+    if (auto* ph = getPlayHead())
+        if (const auto pos = ph->getPosition())
+        {
+            s.hostPlaying = pos->getIsPlaying();
+            if (const auto bpm = pos->getBpm())          s.hostBpm = *bpm;
+            if (const auto ppq = pos->getPpqPosition())  s.hostPpq = *ppq;
+            else                                         s.hostPlaying = false;
+        }
     s.delta     = apvts.getRawParameterValue (deltaId)->load() > 0.5f;
     s.bypass    = apvts.getRawParameterValue (bypassId)->load() > 0.5f;
 
@@ -220,6 +255,9 @@ void PhragmasterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, 
         setLatencySamples (engine.getLatency());
 
     subCut.store (engine.getSubCutDb(), std::memory_order_relaxed);
+    lowClipDb.store (engine.getLowClipDb(), std::memory_order_relaxed);
+    lowCorr.store (engine.getLowCorrelation(), std::memory_order_relaxed);
+    kickLocked.store (engine.getKickPhase() >= 0.0f, std::memory_order_relaxed);
     harmonics.store (engine.getHarmonicsDb(), std::memory_order_relaxed);
     inputPeak.store (juce::jmax (inputPeak.load (std::memory_order_relaxed), inPk), std::memory_order_relaxed);
     outputPeak.store (juce::jmax (outputPeak.load (std::memory_order_relaxed), outPk), std::memory_order_relaxed);

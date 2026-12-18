@@ -21,6 +21,16 @@ A mettre EN TETE de la chaine de master, avant clipper et limiteur, des le debut
 
 LOW FOCUS   (a gauche) Mono sous la coupure (complet des 50 %), puis baisse du sub
             sous ~35 Hz quand il depasse le corps du bas (55-130 Hz).
+  DRIVE     harmoniques du kick et de la basse (90 Hz - 1,2 kHz) : le bas s'entend
+            sur telephone / petites enceintes, sans sub en plus. Fait monter les cretes.
+  CLIP      ecretage doux du bas, jusqu'a 4 dB sous sa crete recente : rabote les pics
+            du kick avant ton clipper principal.
+  BALANCE   cale sur le tempo de l'hote (Live doit jouer). + : le kick baisse (la
+            basse ressort), - : la basse baisse. Jusqu'a 6 dB. « KICK LOCKED » quand
+            la position du kick est apprise (quelques temps). Sans lecture : sans effet.
+  PUNCH     attaque du bas (+ / -), jusqu'a 6 dB.
+  TAIL      queue du bas (+ / -), jusqu'a 6 dB.
+  LOW CORR  correlation du bas en sortie (+1 = mono).
 CHARACTER   (a droite) Densite au-dessus de la coupure : saturation dont l'effet ne
             depend pas du niveau d'entree. Le bas n'y passe pas. Niveau compense.
             Monte regulierement de 0 a 100 % (presque rien a 1 %).
@@ -35,6 +45,7 @@ PHASE       LINEAR      phase parfaite, ~70 ms de latence (pour le master final)
 CROSSOVER   Frequence de separation bas / haut (100 a 200 Hz, 140 par defaut).
 TRIM        Gain de sortie.
 DELTA       N'ecouter que ce que Phragmaster ajoute ou retire.
+LOW SOLO    N'ecouter que le bas traite.
 BYPASS      Contournement avec la latence gardee (comparaison au meme instant).
 
 Latence : ~70 ms en LINEAR, ~0,7 ms en NON-LINEAR (compensee par le DAW).

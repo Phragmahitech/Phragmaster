@@ -221,8 +221,8 @@ void PhragmasterLookAndFeel::getIdealPopupMenuItemSize (const juce::String& item
 namespace
 {
     // LOW FOCUS à gauche, CHARACTER à droite
-    const juce::Rectangle<int> focusArea     { 24, 80, 418, 340 };
-    const juce::Rectangle<int> characterArea { 458, 80, 418, 340 };
+    const juce::Rectangle<int> focusArea     { 24, 80, 418, 400 };
+    const juce::Rectangle<int> characterArea { 458, 80, 418, 400 };
 
     const char* modeCaption (int mode)
     {
@@ -233,11 +233,12 @@ namespace
                                           "SOFT CLIP  /  PEAKS ONLY" };
         return captions[juce::jlimit (0, phragmaster::numSatModes - 1, mode)];
     }
-    const juce::Rectangle<int> outputArea    { 24, 436, 852, 88 };
+    const juce::Rectangle<int> outputArea    { 24, 496, 852, 88 };
 
     juce::Rectangle<float> readoutArea (juce::Rectangle<int> panel)
     {
-        return { (float) panel.getX() + 24.0f, (float) panel.getBottom() - 86.0f, (float) panel.getWidth() - 48.0f, 66.0f };
+        const float h = panel == focusArea ? 92.0f : 66.0f;
+        return { (float) panel.getX() + 24.0f, (float) panel.getBottom() - 16.0f - h, (float) panel.getWidth() - 48.0f, h };
     }
 }
 
@@ -249,9 +250,24 @@ PhragmasterFacade::PhragmasterFacade (PhragmasterAudioProcessor& p)
     setSize (width, height);
 
     knob (characterKnob, P::characterId, "CHARACTER",
-          { characterArea.getCentreX() - 92, characterArea.getY() + 16, 184, 190 }, true, L::accent());
+          { characterArea.getCentreX() - 105, characterArea.getY() + 20, 210, 216 }, true, L::accent());
     knob (focusKnob, P::lowFocusId, "LOW FOCUS",
-          { focusArea.getCentreX() - 92, focusArea.getY() + 16, 184, 190 }, true, L::lilac());
+          { focusArea.getCentreX() - 80, focusArea.getY() + 12, 160, 166 }, true, L::lilac());
+
+    // Bas : cinq petits boutons sous LOW FOCUS
+    {
+        struct K { juce::Slider* s; const char* id; const char* name; bool bip; };
+        const K ks[] = { { &driveKnob, P::lowDriveId, "DRIVE", false }, { &clipKnob, P::lowClipId, "CLIP", false },
+                         { &balanceKnob, P::balanceId, "BALANCE", true }, { &punchKnob, P::punchId, "PUNCH", true },
+                         { &tailKnob, P::tailId, "TAIL", true } };
+        int x = focusArea.getX() + 17;
+        for (const auto& k : ks)
+        {
+            knob (*k.s, k.id, k.name, { x, focusArea.getY() + 200, 72, 82 }, false, L::lilac());
+            if (k.bip) k.s->getProperties().set ("bipolar", true);
+            x += 78;
+        }
+    }
 
     // Modes de saturation, juste sous CHARACTER
     {
@@ -263,7 +279,7 @@ PhragmasterFacade::PhragmasterFacade (PhragmasterAudioProcessor& p)
             auto& b = modeButtons[m];
             b.setButtonText (names[m]);
             b.setComponentID ("mode" + juce::String (m));
-            b.setBounds (x, characterArea.getY() + 210, w, 24);
+            b.setBounds (x, characterArea.getY() + 246, w, 24);
             b.setWantsKeyboardFocus (false);
             b.onClick = [this, m] { if (modeAttachment != nullptr) modeAttachment->setValueAsCompleteGesture ((float) m); };
             addAndMakeVisible (b);
@@ -308,8 +324,10 @@ PhragmasterFacade::PhragmasterFacade (PhragmasterAudioProcessor& p)
 
     knob (trimKnob, P::trimId, "TRIM", { outputArea.getX() + 352, outputArea.getY() + 10, 66, 74 }, false, L::accent());
     trimKnob.getProperties().set ("bipolar", true);
-    toggle (deltaButton, P::deltaId, { outputArea.getX() + 430, outputArea.getY() + 36, 66, 30 });
-    toggle (bypassButton, P::bypassId, { outputArea.getX() + 502, outputArea.getY() + 36, 76, 30 });
+    toggle (deltaButton, P::deltaId, { outputArea.getX() + 430, outputArea.getY() + 36, 60, 30 });
+    toggle (soloButton, P::lowSoloId, { outputArea.getX() + 496, outputArea.getY() + 36, 88, 30 });
+    toggle (bypassButton, P::bypassId, { outputArea.getX() + 590, outputArea.getY() + 36, 68, 30 });
+    soloButton.getProperties().set ("colour", (juce::int64) L::lilac().getARGB());
     deltaButton.getProperties().set ("colour", (juce::int64) L::mauve().getARGB());
 
     // Presets
@@ -401,6 +419,8 @@ void PhragmasterFacade::showCrossoverMenu()
 
 void PhragmasterFacade::timerCallback()
 {
+    shownClip = juce::jmax (audioProcessor.getLowClipDb(), shownClip * 0.85f);
+    shownCorr += 0.3f * (audioProcessor.getLowCorrelation() - shownCorr);
     const float sub = audioProcessor.getSubCutDb();
     shownSub += 0.35f * (sub - shownSub);
     const float harm = juce::jlimit (-60.0f, 0.0f, audioProcessor.getHarmonicsDb());
@@ -412,7 +432,7 @@ void PhragmasterFacade::timerCallback()
 
     repaint (readoutArea (characterArea).toNearestInt().expanded (2));
     repaint (readoutArea (focusArea).toNearestInt().expanded (2));
-    repaint (outputArea.withTrimmedLeft (590));
+    repaint (outputArea.withTrimmedLeft (656));
 }
 
 void PhragmasterFacade::paint (juce::Graphics& g)
@@ -445,9 +465,9 @@ void PhragmasterFacade::paint (juce::Graphics& g)
 
     g.setColour (L::dim());
     g.setFont (lookAndFeel.font (9.0f, true, 0.2f));
-    g.drawText (juce::String (modeCaption (modeIndex)) + "  /  ABOVE " + xo, characterArea.toFloat().withY ((float) characterArea.getY() + 238.0f).withHeight (14.0f),
+    g.drawText (juce::String (modeCaption (modeIndex)) + "  /  ABOVE " + xo, characterArea.toFloat().withY ((float) characterArea.getY() + 280.0f).withHeight (14.0f),
                 juce::Justification::centred, false);
-    g.drawText ("MONO BELOW " + xo + "  /  SUB RUMBLE CONTROL", focusArea.toFloat().withY ((float) focusArea.getY() + 238.0f).withHeight (14.0f),
+    g.drawText ("MONO BELOW " + xo + "  /  SUB RUMBLE CONTROL", focusArea.toFloat().withY ((float) focusArea.getY() + 180.0f).withHeight (14.0f),
                 juce::Justification::centred, false);
 
     g.setFont (lookAndFeel.font (9.5f, true, 0.18f));
@@ -497,34 +517,47 @@ void PhragmasterFacade::paintOverChildren (juce::Graphics& g)
         bar (area.withTrimmedLeft (170.0f).reduced (12.0f, 27.0f), active ? (shownHarm + 40.0f) / 34.0f : 0.0f, L::steel(), L::accent());
     }
 
-    // LOW FOCUS : sub retiré, mono
+    // LOW FOCUS : sub retiré, mono, clip, corrélation, repère du kick
     {
         auto area = readoutArea (focusArea);
         screen (area);
+        const bool active = ! bypass;
         g.setFont (lookAndFeel.font (9.0f, true, 0.2f));
         g.setColour (L::dim());
         g.drawText ("SUB", area.withHeight (20.0f).translated (12.0f, 6.0f), juce::Justification::centredLeft, false);
-        const bool active = focus > 0.05f && ! bypass;
         g.setColour (L::lilac());
         g.setFont (lookAndFeel.font (22.0f, true, 0.04f));
-        g.drawText (active ? (shownSub > 0.05f ? "-" : "") + juce::String (shownSub, 1) + " dB" : "OFF",
-                    area.withTrimmedTop (24.0f).withTrimmedLeft (12.0f).withWidth (120.0f), juce::Justification::centredLeft, false);
+        g.drawText (active && focus > 0.05f ? (shownSub > 0.05f ? "-" : "") + juce::String (shownSub, 1) + " dB" : "OFF",
+                    juce::Rectangle<float> (area.getX() + 12.0f, area.getY() + 24.0f, 120.0f, 28.0f), juce::Justification::centredLeft, false);
 
-        auto right = area.withTrimmedLeft (150.0f).reduced (12.0f, 10.0f);
-        g.setFont (lookAndFeel.font (9.0f, true, 0.2f));
+        const bool locked = audioProcessor.isKickLocked();
+        const float balance = audioProcessor.apvts.getRawParameterValue (P::balanceId)->load();
+        g.setFont (lookAndFeel.font (8.5f, true, 0.18f));
+        g.setColour (std::abs (balance) > 0.5f && ! locked ? L::lilac() : L::dim());
+        g.drawText (locked ? "KICK LOCKED" : "PLAY TO LOCK KICK",
+                    juce::Rectangle<float> (area.getX() + 12.0f, area.getBottom() - 34.0f, 140.0f, 12.0f), juce::Justification::centredLeft, false);
         g.setColour (L::dim());
+        g.drawText ("LOW CORR  " + juce::String (shownCorr >= 0.0f ? "+" : "") + juce::String (shownCorr, 2),
+                    juce::Rectangle<float> (area.getX() + 12.0f, area.getBottom() - 20.0f, 140.0f, 12.0f), juce::Justification::centredLeft, false);
+
+        auto right = area.withTrimmedLeft (150.0f).reduced (12.0f, 9.0f);
+        g.setFont (lookAndFeel.font (9.0f, true, 0.2f));
         const int mono = juce::roundToInt (juce::jmin (100.0f, focus * 2.0f));
-        g.drawText ("MONO LOW END  " + juce::String (active ? mono : 0) + " %", right.removeFromTop (14.0f), juce::Justification::centredLeft, false);
-        bar (right.removeFromTop (6.0f), active ? (float) mono / 100.0f : 0.0f, L::mauve(), L::lilac());
-        right.removeFromTop (5.0f);
+        g.drawText ("MONO LOW END  " + juce::String (active ? mono : 0) + " %", right.removeFromTop (13.0f), juce::Justification::centredLeft, false);
+        bar (right.removeFromTop (5.0f), active ? (float) mono / 100.0f : 0.0f, L::mauve(), L::lilac());
+        right.removeFromTop (6.0f);
         g.setColour (L::dim());
         g.drawText ("SUB CUT", right.removeFromTop (13.0f), juce::Justification::centredLeft, false);
-        bar (right.removeFromTop (6.0f), active ? shownSub / 15.0f : 0.0f, L::mauve(), L::lilac());
+        bar (right.removeFromTop (5.0f), active ? shownSub / 15.0f : 0.0f, L::mauve(), L::lilac());
+        right.removeFromTop (6.0f);
+        g.setColour (L::dim());
+        g.drawText ("LOW CLIP  " + juce::String (shownClip, 1) + " dB", right.removeFromTop (13.0f), juce::Justification::centredLeft, false);
+        bar (right.removeFromTop (5.0f), active ? shownClip / 6.0f : 0.0f, L::mauve(), L::lilac());
     }
 
     // Crêtes entrée / sortie
     {
-        auto area = juce::Rectangle<float> ((float) outputArea.getX() + 596.0f, (float) outputArea.getY() + 30.0f, 240.0f, 44.0f);
+        auto area = juce::Rectangle<float> ((float) outputArea.getX() + 672.0f, (float) outputArea.getY() + 30.0f, 166.0f, 44.0f);
         for (int i = 0; i < 2; ++i)
         {
             auto row = area.removeFromTop (22.0f).reduced (0.0f, 5.0f);

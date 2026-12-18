@@ -223,6 +223,121 @@ int main()
             check (finite && maxOut < 2.0, "changements de mode et de phase", maxOut);
         }
 
+
+        // 9) Bas : LOW SOLO, LOW CLIP, LOW DRIVE, BALANCE, PUNCH
+        {
+            auto render = [&] (Settings s, std::vector<float>& l, std::vector<float>& r, Engine* keep = nullptr)
+            {
+                Engine local; Engine& e = keep ? *keep : local;
+                if (! keep) e.prepare (fs, 512);
+                s.hostPlaying = true; s.hostBpm = 180.0;
+                for (size_t pos = 0; pos < l.size(); pos += 512)
+                {
+                    s.hostPpq = (double) pos / fs * 3.0;   // 180 BPM = 3 temps / s
+                    e.process (l.data() + pos, r.data() + pos, (int) std::min<size_t> (512, l.size() - pos), s);
+                }
+                return e.getLatency();
+            };
+            // LOW SOLO : plus de haut (1,5 et 7 kHz absents)
+            {
+                std::vector<float> l (n), r (n); music (l, r, fs, 21);
+                Settings s; s.character = 0; s.lowFocus = 0; s.lowSolo = true;
+                render (s, l, r);
+                Biquad h1, h2; h1.highpass (1000.0, fs); h2.highpass (1000.0, fs);
+                std::vector<float> hi (n); for (size_t i = 0; i < n; ++i) hi[i] = (float) h2.process (h1.process (l[i]));
+                check (rmsDb (hi, n / 2, n) - rmsDb (l, n / 2, n) < -40.0, "LOW SOLO : le haut passe encore", rmsDb (hi, n / 2, n) - rmsDb (l, n / 2, n));
+            }
+            // LOW CLIP : crête du bas plus basse, niveau global à peu près gardé
+            {
+                std::vector<float> l0 (n), r0 (n), l1 (n), r1 (n); music (l0, r0, fs, 22); l1 = l0; r1 = r0;
+                Settings s; s.character = 0; s.lowFocus = 0; s.lowSolo = true;
+                render (s, l0, r0);
+                s.lowClip = 1.0f;
+                Engine e; e.prepare (fs, 512);
+                render (s, l1, r1, &e);
+                double p0 = 0, p1 = 0; for (size_t i = n / 2; i < n; ++i) { p0 = std::max (p0, (double) std::abs (l0[i])); p1 = std::max (p1, (double) std::abs (l1[i])); }
+                const double red = 20.0 * std::log10 (p0 / p1);
+                check (red > 3.0 && red < 9.0, "LOW CLIP : reduction des cretes", red);
+                check (e.getLowClipDb() > 1.0, "LOW CLIP : afficheur", e.getLowClipDb());
+            }
+            // LOW DRIVE : énergie ajoutée entre 150 et 600 Hz, rien de plus sous 40 Hz
+            {
+                std::vector<float> l0 (n), r0 (n);
+                for (size_t i = 0; i < n; ++i) { l0[i] = r0[i] = (float) (0.4 * std::sin (2.0 * pi * 50.0 * (double) i / fs)); }
+                auto l1 = l0, r1 = r0;
+                Settings s; s.character = 0; s.lowFocus = 0;
+                render (s, l0, r0);
+                s.lowDrive = 1.0f;
+                render (s, l1, r1);
+                Biquad a1, a2, a3, b1, b2, b3; a1.highpass (200.0, fs); a2.highpass (200.0, fs); a3.lowpass (600.0, fs);
+                b1.highpass (200.0, fs); b2.highpass (200.0, fs); b3.lowpass (600.0, fs);
+                std::vector<float> h0 (n), h1 (n);
+                for (size_t i = 0; i < n; ++i) { h0[i] = (float) a3.process (a2.process (a1.process (l0[i]))); h1[i] = (float) b3.process (b2.process (b1.process (l1[i]))); }
+                const double rel0 = rmsDb (h0, n / 2, n) - rmsDb (l0, n / 2, n), rel1 = rmsDb (h1, n / 2, n) - rmsDb (l1, n / 2, n);
+                check (rel1 > -36.0 && rel1 - rel0 > 12.0, "LOW DRIVE : harmoniques ajoutees", rel1);
+                Biquad c1, c2, d1, d2; c1.lowpass (35.0, fs); c2.lowpass (35.0, fs); d1.lowpass (35.0, fs); d2.lowpass (35.0, fs);
+                std::vector<float> s0 (n), s1 (n);
+                for (size_t i = 0; i < n; ++i) { s0[i] = (float) c2.process (c1.process (l0[i])); s1[i] = (float) d2.process (d1.process (l1[i])); }
+                check (rmsDb (s1, n / 2, n) - rmsDb (s0, n / 2, n) < 0.5, "LOW DRIVE : pas de sub ajoute", rmsDb (s1, n / 2, n) - rmsDb (s0, n / 2, n));
+            }
+            // BALANCE : kick sur les temps, basse entre ; +100 % baisse les temps, -100 % baisse l'entre-temps
+            {
+                const double beat = fs / 3.0;
+                auto kickBass = [&] (std::vector<float>& l, std::vector<float>& r)
+                {
+                    for (size_t i = 0; i < n; ++i)
+                    {
+                        const double ph = std::fmod ((double) i, beat) / fs;
+                        const double k = ph < 0.08 ? std::exp (-ph * 25.0) * std::sin (2.0 * pi * 60.0 * ph) : 0.0;
+                        const double b = ph > 0.1 && ph < 0.32 ? 0.3 * std::sin (2.0 * pi * 45.0 * (double) i / fs) : 0.0;
+                        l[i] = r[i] = (float) (0.6 * k + b);
+                    }
+                };
+                auto zones = [&] (const std::vector<float>& x, int lat, double& kick, double& bass)
+                {
+                    double ek = 0, eb = 0; size_t nk = 0, nb = 0;
+                    for (size_t i = n / 2; i < n; ++i)
+                    {
+                        const double ph = std::fmod ((double) (i - (size_t) lat), beat) / fs;
+                        if (ph > 0.005 && ph < 0.06) { ek += (double) x[i] * x[i]; ++nk; }
+                        if (ph > 0.15 && ph < 0.3)  { eb += (double) x[i] * x[i]; ++nb; }
+                    }
+                    kick = 10.0 * std::log10 (ek / (double) nk); bass = 10.0 * std::log10 (eb / (double) nb);
+                };
+                std::vector<float> l0 (n), r0 (n); kickBass (l0, r0);
+                auto lp = l0, rp = r0, lm = l0, rm = r0;
+                Settings s; s.character = 0; s.lowFocus = 0;
+                const int lat = render (s, l0, r0);
+                s.balance = 1.0f;  render (s, lp, rp);
+                s.balance = -1.0f; render (s, lm, rm);
+                double k0, b0, k1, b1, k2, b2;
+                zones (l0, lat, k0, b0); zones (lp, lat, k1, b1); zones (lm, lat, k2, b2);
+                check (k1 - k0 < -4.0 && std::abs (b1 - b0) < 1.0, "BALANCE + : kick baisse, basse gardee", k1 - k0);
+                check (b2 - b0 < -4.0 && std::abs (k2 - k0) < 1.0, "BALANCE - : basse baisse, kick garde", b2 - b0);
+                // sans lecture de l'hôte : rien ne change
+                Engine e; e.prepare (fs, 512);
+                std::vector<float> lq (n), rq (n); kickBass (lq, rq);
+                Settings sq = s; sq.balance = 1.0f; sq.hostPlaying = false;
+                run (e, lq, rq, sq);
+                double kq, bq; zones (lq, lat, kq, bq);
+                check (std::abs (kq - k0) < 0.3, "BALANCE sans lecture : rien", kq - k0);
+
+                // PUNCH + : attaque plus forte par rapport à la queue
+                std::vector<float> l3 (n), r3 (n); kickBass (l3, r3);
+                Settings sp; sp.character = 0; sp.lowFocus = 0; sp.punch = 1.0f;
+                render (sp, l3, r3);
+                double k3, b3; zones (l3, lat, k3, b3);
+                (void) b3;
+                double ea0 = 0, ea3 = 0;
+                for (size_t i = n / 2; i < n; ++i)
+                {
+                    const double ph = std::fmod ((double) (i - (size_t) lat), beat) / fs;
+                    if (ph < 0.008) { ea0 += (double) l0[i] * l0[i]; ea3 += (double) l3[i] * l3[i]; }
+                }
+                check (10.0 * std::log10 (ea3 / ea0) > 1.0, "PUNCH : attaque renforcee", 10.0 * std::log10 (ea3 / ea0));
+            }
+        }
+
         // 6) Silence puis signal énorme : pas d'explosion
         {
             Engine e; e.prepare (fs, 512);

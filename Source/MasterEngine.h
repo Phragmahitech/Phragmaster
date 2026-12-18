@@ -376,6 +376,20 @@ namespace phragmaster
         int satMode     = (int) SatMode::console;
         bool linearPhase = true;     // false : séparation à phase minimale, latence ~0,7 ms
         float trimDb    = 0.0f;
+
+        // Bas (v1.2)
+        float lowDrive  = 0.0f;      // 0..1  harmoniques du bas placées au-dessus de ~90 Hz (petites enceintes)
+        float lowClip   = 0.0f;      // 0..1  écrêtage doux des crêtes du bas (0 à 8 dB sous la crête)
+        float balance   = 0.0f;      // -1..1 + : kick plus bas (la basse ressort), - : basse plus basse
+        float punch     = 0.0f;      // -1..1 attaque du bas
+        float tail      = 0.0f;      // -1..1 queue du bas
+        bool lowSolo    = false;     // n'écouter que le bas traité
+
+        // Hôte (pour BALANCE, calé sur le tempo)
+        bool hostPlaying = false;
+        double hostPpq   = 0.0;      // position en temps au début du bloc
+        double hostBpm   = 120.0;
+
         bool delta      = false;     // n'écouter que ce que le plugin ajoute ou retire
         bool bypass     = false;     // sans effet, latence gardée
     };
@@ -392,6 +406,11 @@ namespace phragmaster
         float subTargetDb    = -20.0f;   // sub / corps (55–130 Hz) visé : les masters de référence (Xenrox, Inner Coma) restent intacts
         float subMaxCutDb    = 15.0f;    // baisse maximale de la bande sub
         float subSplitHz     = 35.0f;    // bande sub : passe-bas à phase linéaire, -6 dB ici, ~0 au-dessus de 60 Hz
+
+        float balanceMaxDb   = 6.0f;     // BALANCE à ±100 %
+        float shapeMaxDb     = 6.0f;     // PUNCH / TAIL au plus
+        float lowClipMaxDb   = 4.0f;     // LOW CLIP à 100 % : seuil 4 dB sous la crête récente du bas (ne prend que les pics du kick)
+        float lowDriveMaxDb  = 12.0f;    // LOW DRIVE à 100 %
 
         // Par mode : décalage de drive (même quantité d'harmoniques à réglage égal) et protection des attaques
         // Course du drive (dB entre 100 % et 0 %) : plus courte pour les courbes impaires (les harmoniques montent
@@ -551,6 +570,15 @@ namespace phragmaster
             phaseInStep = 1.0 / (0.012 * fs);
 
             subLpMin[0].lowpass (40.0, fs); subLpMin[1].lowpass (40.0, fs);
+            driveHp[0].highpass (90.0, fs, 0.54119610); driveHp[1].highpass (90.0, fs, 1.30656296);
+            driveLp.lowpass (1200.0, fs);
+            lowRmsCoef = coef (0.2);
+            att03 = coef (0.0003); att15 = coef (0.015); rel30 = coef (0.030); rel60 = coef (0.060); rel250 = coef (0.25);
+            shapeSmooth = coef (0.0008);
+            balSmooth = coef (0.003);
+            peakRel = coef (1.5);
+            corrCoef = coef (0.3);
+            meterRel = coef (0.3);
             subShelf.lowShelf (30.0, fs, 0.0);
             appliedShelf = 0.0;
 
@@ -576,6 +604,14 @@ namespace phragmaster
             residualPower = highPower = 1.0e-12;
             modeFade = 1.0;
             phaseGain = 1.0; pendingPhase = -1;
+            for (auto& b : driveHp) b.reset();
+            driveLp.reset();
+            lowRms = 1.0e-8;
+            e1 = e2 = e3 = e4 = 0.0; shapeGain = 1.0;
+            std::fill (std::begin (phaseHist), std::end (phaseHist), 0.0);
+            balanceReady = false; kickCentre = 0.0; kickWidth = 0.1; histBeats = 0.0; lastBeat = -1.0; balGain = 1.0;
+            lowPeak = 0.0; lowClipShown = 0.0;
+            lowLL = lowRR = 1.0e-12; lowLR = 0.0;
         }
 
         int getLatency() const noexcept         { return linearPhase ? latencyLinear : latencyMinimum; }
@@ -583,6 +619,12 @@ namespace phragmaster
 
         /** Ce qui est retiré au sub en ce moment (dB, positif). */
         float getSubCutDb() const noexcept      { return (float) subCut; }
+
+        float getLowClipDb() const noexcept     { return (float) lowClipShown; }
+        float getLowCorrelation() const noexcept { return (float) (lowLR / std::sqrt (lowLL * lowRR + 1.0e-30)); }
+        /** Position du kick apprise dans le temps (0..1), -1 si BALANCE n'a pas encore de repère. */
+        float getKickPhase() const noexcept     { return balanceReady ? (float) kickCentre : -1.0f; }
+        float getKickWidth() const noexcept     { return (float) kickWidth; }
 
         /** Niveau des harmoniques ajoutées par rapport au haut (dB). */
         float getHarmonicsDb() const noexcept   { return (float) (10.0 * std::log10 ((residualPower + 1.0e-15) / (highPower + 1.0e-15))); }
@@ -735,8 +777,105 @@ namespace phragmaster
                     }
                 }
 
-                const float lowL = lowDelay[0].process (lowM + lowS);
-                const float lowR = lowDelay[1].process (lowM - lowS);
+                // ---- Bas : BALANCE (calé sur le tempo), PUNCH / TAIL, LOW DRIVE, LOW CLIP
+                {
+                    const double a = std::abs ((double) lowM);
+
+                    // BALANCE : on apprend où tombe le kick dans le temps (profil d'énergie du bas sur 64 cases),
+                    // puis on baisse soit la zone du kick, soit le reste.
+                    double bal = 1.0;
+                    if (s.hostPlaying && s.hostBpm > 20.0)
+                    {
+                        const double ppq = s.hostPpq + (double) i * s.hostBpm / (60.0 * fs);
+                        const double ph = ppq - std::floor (ppq);
+                        const int bin = std::clamp ((int) (ph * (double) numBins), 0, numBins - 1);
+                        binAcc[bin] += a * a; binCount[bin] += 1.0;
+                        const double beat = std::floor (ppq);
+                        if (beat != lastBeat)
+                        {
+                            if (lastBeat >= 0.0)
+                                learnBeat();
+                            lastBeat = beat;
+                        }
+                        if (balanceReady && std::abs (s.balance) > 1.0e-4)
+                        {
+                            double d = ph - kickCentre; d -= std::round (d);   // distance circulaire
+                            const double half = 0.5 * kickWidth, edge = 0.03;
+                            const double inKick = std::clamp ((half + edge - std::abs (d)) / edge, 0.0, 1.0);
+                            const double db = (double) v.balanceMaxDb * (double) s.balance;
+                            const double g = db > 0.0 ? -db * inKick : db * (1.0 - inKick);
+                            bal = std::pow (10.0, g / 20.0);
+                        }
+                    }
+                    balGain = balSmooth * balGain + (1.0 - balSmooth) * bal;
+
+                    // PUNCH / TAIL : rapport d'enveloppes (indépendant du niveau)
+                    e1 = a > e1 ? att03 * e1 + (1.0 - att03) * a : rel60 * e1 + (1.0 - rel60) * a;
+                    e2 = a > e2 ? att15 * e2 + (1.0 - att15) * a : rel60 * e2 + (1.0 - rel60) * a;
+                    e3 = a > e3 ? att03 * e3 + (1.0 - att03) * a : rel30 * e3 + (1.0 - rel30) * a;
+                    e4 = a > e4 ? att03 * e4 + (1.0 - att03) * a : rel250 * e4 + (1.0 - rel250) * a;
+                    double shapeDb = 0.0;
+                    if (s.punch != 0.0f || s.tail != 0.0f)
+                    {
+                        const double atk = std::max (0.0, 20.0 * std::log10 ((e1 + 1.0e-9) / (e2 + 1.0e-9)));
+                        const double sus = std::max (0.0, 20.0 * std::log10 ((e4 + 1.0e-9) / (e3 + 1.0e-9)));
+                        shapeDb = std::clamp ((double) s.punch * 0.4 * atk + (double) s.tail * 0.4 * sus,
+                                              -(double) v.shapeMaxDb, (double) v.shapeMaxDb);
+                    }
+                    shapeGain = shapeSmooth * shapeGain + (1.0 - shapeSmooth) * std::pow (10.0, shapeDb / 20.0);
+
+                    const float lg = (float) (balGain * shapeGain);
+                    lowM *= lg; lowS *= lg;
+
+                    // LOW DRIVE : harmoniques du bas (2 et 3), gardées entre ~90 Hz et ~1,2 kHz : on entend le bas
+                    // sur téléphone et petites enceintes, sans ajouter de sub.
+                    lowRms = lowRmsCoef * lowRms + (1.0 - lowRmsCoef) * (double) lowM * lowM;
+                    if (s.lowDrive > 0.0f)
+                    {
+                        const double d = (double) s.lowDrive;
+                        const double G = std::pow (10.0, (-6.0 + (double) v.lowDriveMaxDb * d) / 20.0) / (3.0 * std::sqrt (lowRms) + 1.0e-6);
+                        const double x = (double) lowM * G, t = std::tanh (x);
+                        const double r = (t + 0.6 * t * t - x) / G;
+                        const double h = driveLp.process (driveHp[1].process (driveHp[0].process (r)));
+                        lowM += (float) (h * std::min (1.0, d / 0.05) * (0.6 + 2.4 * d));
+                    }
+                    else
+                    {
+                        driveLp.process (driveHp[1].process (driveHp[0].process (0.0)));
+                    }
+                }
+
+                float lowLpre = lowM + lowS, lowRpre = lowM - lowS;
+
+                // LOW CLIP : écrêtage doux, seuil sous la crête récente du bas (suit le niveau)
+                {
+                    const double pk = std::max (std::abs ((double) lowLpre), std::abs ((double) lowRpre));
+                    lowPeak = pk > lowPeak ? pk : peakRel * lowPeak + (1.0 - peakRel) * pk;
+                    double gr = 0.0;
+                    if (s.lowClip > 0.0f && lowPeak > 1.0e-6)
+                    {
+                        const double T = lowPeak * std::pow (10.0, -(double) v.lowClipMaxDb * (double) s.lowClip / 20.0);
+                        auto clip = [T] (double x)
+                        {
+                            constexpr double knee = 0.8;
+                            const double u = std::abs (x) / T;
+                            if (u <= knee) return x;
+                            return std::copysign (T * (knee + (1.0 - knee) * std::tanh ((u - knee) / (1.0 - knee))), x);
+                        };
+                        const double yl = clip (lowLpre), yr = clip (lowRpre);
+                        const double py = std::max (std::abs (yl), std::abs (yr));
+                        if (pk > 1.0e-9 && py < pk) gr = 20.0 * std::log10 (pk / std::max (py, 1.0e-12));
+                        lowLpre = (float) yl; lowRpre = (float) yr;
+                    }
+                    lowClipShown = gr > lowClipShown ? gr : meterRel * lowClipShown;
+                }
+
+                const float lowL = lowDelay[0].process (lowLpre);
+                const float lowR = lowDelay[1].process (lowRpre);
+
+                lowLL = corrCoef * lowLL + (1.0 - corrCoef) * (double) lowL * lowL;
+                lowRR = corrCoef * lowRR + (1.0 - corrCoef) * (double) lowR * lowR;
+                lowLR = corrCoef * lowLR + (1.0 - corrCoef) * (double) lowL * lowR;
 
                 // ---- CHARACTER (haut)
                 const double c = charNow;
@@ -794,7 +933,12 @@ namespace phragmaster
                 float yl = (float) (outL + lowL) * trim;
                 float yr = (float) (outR + lowR) * trim;
 
-                if (s.delta)
+                if (s.lowSolo)
+                {
+                    yl = lowL * trim;
+                    yr = lowR * trim;
+                }
+                else if (s.delta)
                 {
                     // En phase minimale, la référence est le signal séparé puis recombiné (même phase que la sortie)
                     yl -= linearPhase ? dl : refL;
@@ -810,6 +954,42 @@ namespace phragmaster
 
     private:
         double coef (double seconds) const      { return std::exp (-1.0 / (seconds * fs)); }
+
+        static constexpr int numBins = 64;
+
+        /** À chaque nouveau temps : met à jour le profil d'énergie du bas et la zone du kick. */
+        void learnBeat()
+        {
+            const double k = histBeats < 4.0 ? 0.5 : 0.12;   // apprend vite au début, puis lisse sur ~8 temps
+            for (int b = 0; b < numBins; ++b)
+            {
+                if (binCount[b] > 0.0)
+                    phaseHist[b] = (1.0 - k) * phaseHist[b] + k * (binAcc[b] / binCount[b]);
+                binAcc[b] = 0.0; binCount[b] = 0.0;
+            }
+            histBeats += 1.0;
+
+            int best = 0; double mx = 0.0, mean = 0.0;
+            for (int b = 0; b < numBins; ++b) { mean += phaseHist[b]; if (phaseHist[b] > mx) { mx = phaseHist[b]; best = b; } }
+            mean /= numBins;
+            if (histBeats < 2.0 || mx < 2.0 * mean || mx < 1.0e-10)
+            {
+                balanceReady = false;
+                return;
+            }
+            // Zone du kick : départ = montée d'énergie juste avant le maximum ; largeur = jusqu'à ce que l'énergie
+            // retombe à -6 dB, au plus une double croche (en hi-tech la basse suit de près et presque aussi fort).
+            const double thr = mx * 0.25;   // -6 dB
+            int lo = 0, hi = 0;
+            const int maxSpan = numBins / 4;
+            while (lo < 6 && phaseHist[(best - lo - 1 + numBins) % numBins] > mx * 0.1) ++lo;   // l'attaque, jusqu'à -10 dB
+            while (hi + lo + 1 < maxSpan && phaseHist[(best + hi + 1) % numBins] > thr) ++hi;
+            const double startBin = (double) best - (double) lo, width = (double) (lo + hi + 1);
+            kickWidth = std::clamp (width / numBins, 2.0 / numBins, 0.25);
+            double c = (startBin + 0.5 * width) / numBins;
+            kickCentre = c - std::floor (c);
+            balanceReady = true;
+        }
 
         void resetSplit()
         {
@@ -852,5 +1032,15 @@ namespace phragmaster
         double modeFade = 1.0, modeStep = 0.001;
         double phaseGain = 1.0, phaseOutStep = 0.01, phaseInStep = 0.01;
         int pendingPhase = -1, shelfCounter = 0;
+
+        // Bas (v1.2)
+        Biquad driveHp[2], driveLp;
+        double lowRmsCoef = 0, lowRms = 1e-8;
+        double att03 = 0, att15 = 0, rel30 = 0, rel60 = 0, rel250 = 0, shapeSmooth = 0, balSmooth = 0, peakRel = 0, corrCoef = 0, meterRel = 0;
+        double e1 = 0, e2 = 0, e3 = 0, e4 = 0, shapeGain = 1.0;
+        double phaseHist[numBins] {}, binAcc[numBins] {}, binCount[numBins] {};
+        bool balanceReady = false;
+        double kickCentre = 0, kickWidth = 0.1, histBeats = 0, lastBeat = -1, balGain = 1.0;
+        double lowPeak = 0, lowClipShown = 0, lowLL = 1e-12, lowRR = 1e-12, lowLR = 0;
     };
 }

@@ -14,11 +14,17 @@ public:
     static constexpr const char* satModeId   = "satMode";
     static constexpr const char* phaseId     = "phase";
     static constexpr const char* trimId      = "trim";
+    static constexpr const char* lowDriveId  = "lowDrive";
+    static constexpr const char* lowClipId   = "lowClip";
+    static constexpr const char* balanceId   = "balance";
+    static constexpr const char* punchId     = "punch";
+    static constexpr const char* tailId      = "tail";
+    static constexpr const char* lowSoloId   = "lowSolo";
     static constexpr const char* deltaId     = "delta";
     static constexpr const char* bypassId    = "bypass";
 
     /** Paramètres qui ne vont pas dans les presets (écoute, contournement). */
-    static juce::StringArray transientParameters()      { return { deltaId, bypassId }; }
+    static juce::StringArray transientParameters()      { return { deltaId, bypassId, lowSoloId }; }
     static juce::StringArray crossoverNames();
     static juce::StringArray satModeNames();
     static juce::StringArray phaseNames()               { return { "LINEAR", "NON-LINEAR" }; }
@@ -60,6 +66,9 @@ public:
     float getHarmonicsDb() const noexcept       { return harmonics.load (std::memory_order_relaxed); }
     float takeInputPeak() noexcept              { return inputPeak.exchange (0.0f, std::memory_order_relaxed); }
     float takeOutputPeak() noexcept             { return outputPeak.exchange (0.0f, std::memory_order_relaxed); }
+    float getLowClipDb() const noexcept         { return lowClipDb.load (std::memory_order_relaxed); }
+    float getLowCorrelation() const noexcept    { return lowCorr.load (std::memory_order_relaxed); }
+    bool isKickLocked() const noexcept          { return kickLocked.load (std::memory_order_relaxed); }
 
     static int getNumFactoryPresets();
     static juce::String getFactoryPresetName (int index);
@@ -71,6 +80,8 @@ private:
     int matchingFactory() const;
 
     phragmaster::Engine engine;
+    std::atomic<float> lowClipDb { 0.0f }, lowCorr { 1.0f };
+    std::atomic<bool> kickLocked { false };
     std::atomic<float> subCut { 0.0f }, harmonics { -100.0f }, inputPeak { 0.0f }, outputPeak { 0.0f };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PhragmasterAudioProcessor)

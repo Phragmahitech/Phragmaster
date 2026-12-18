@@ -92,14 +92,22 @@ int main (int argc, char** argv)
     const int lat = e.getLatency();
     phragmaster::Settings s; s.character = (float) std::atof (argv[3]); s.lowFocus = (float) std::atof (argv[4]); s.crossover = xo; s.linearPhase = linear;
     if (const char* v = std::getenv ("PM_MODE")) s.satMode = std::atoi (v);
+    auto envf = [] (const char* k, float d) { const char* v = std::getenv (k); return v ? (float) std::atof (v) : d; };
+    s.lowDrive = envf ("PM_LOWDRIVE", 0); s.lowClip = envf ("PM_LOWCLIP", 0); s.balance = envf ("PM_BALANCE", 0);
+    s.punch = envf ("PM_PUNCH", 0); s.tail = envf ("PM_TAIL", 0); s.lowSolo = envf ("PM_SOLO", 0) > 0.5f;
+    const double bpm = envf ("PM_BPM", 0); s.hostPlaying = bpm > 0; s.hostBpm = bpm > 0 ? bpm : 120.0;
 
     std::vector<float> l (n + (size_t) lat, 0.0f), r (n + (size_t) lat, 0.0f);
     for (size_t i = 0; i < n; ++i) { l[i] = L[a + i]; r[i] = R[a + i]; }
     // Réglages appliqués d'emblée (pas de fondu d'entrée)
     for (size_t pos = 0; pos < l.size(); pos += 512)
+    {
+        s.hostPpq = (double) pos / sr * s.hostBpm / 60.0;
         e.process (l.data() + pos, r.data() + pos, (int) std::min<size_t> (512, l.size() - pos), s);
+    }
     std::vector<float> ol (l.begin() + lat, l.end()), orr (r.begin() + lat, r.end());
     writeWav (argv[2], ol, orr, sr);
-    std::printf ("ok latence %d, sub %.2f dB, harm %.1f dB\n", lat, e.getSubCutDb(), e.getHarmonicsDb());
+    std::printf ("ok latence %d, sub %.2f dB, harm %.1f dB, lowclip %.1f dB, kick %.3f w %.3f, corr %.2f\n", lat, e.getSubCutDb(), e.getHarmonicsDb(),
+                 e.getLowClipDb(), e.getKickPhase(), e.getKickWidth(), e.getLowCorrelation());
     return 0;
 }
