@@ -160,6 +160,69 @@ int main()
             check (maxStep < 0.5, "pas de saut au changement de coupure", maxStep);
         }
 
+
+        // 7) Phase minimale : latence courte, 0/0 = passe-tout (énergie gardée), DELTA nul, LOW FOCUS mono
+        {
+            Engine e; e.setLinearPhase (false); e.prepare (fs, 512);
+            check (e.getLatency() == Oversampler4::latency, "latence phase minimale", e.getLatency());
+            std::vector<float> l (n), r (n); music (l, r, fs, 5);
+            auto il = l;
+            Settings s; s.linearPhase = false; s.character = 0; s.lowFocus = 0;
+            run (e, l, r, s);
+            const double d = rmsDb (l, n / 2, n) - rmsDb (il, n / 2, n);
+            check (std::abs (d) < 0.25, "phase minimale : niveau garde", d);
+
+            Engine e2; e2.setLinearPhase (false); e2.prepare (fs, 512);
+            std::vector<float> l2 (n), r2 (n); music (l2, r2, fs, 5);
+            Settings s2 = s; s2.delta = true;
+            run (e2, l2, r2, s2);
+            double m = 0; for (size_t i = n / 2; i < n; ++i) m = std::max (m, (double) std::abs (l2[i]));
+            check (m < 1.0e-4, "phase minimale : delta a zero = silence", m);
+
+            Engine e3; e3.setLinearPhase (false); e3.prepare (fs, 512);
+            std::vector<float> l3 (n), r3 (n);
+            for (size_t i = 0; i < n; ++i)
+            {
+                const double t = (double) i / fs;
+                l3[i] = (float) (0.4 * std::sin (2.0 * pi * 45.0 * t));
+                r3[i] = (float) (0.4 * std::sin (2.0 * pi * 45.0 * t + 1.2));
+            }
+            Settings s3 = s; s3.lowFocus = 1;
+            run (e3, l3, r3, s3);
+            std::vector<float> side (n); for (size_t i = 0; i < n; ++i) side[i] = 0.5f * (l3[i] - r3[i]);
+            check (rmsDb (side, n / 2, n) - rmsDb (l3, n / 2, n) < -30.0, "phase minimale : bas en mono", rmsDb (side, n / 2, n) - rmsDb (l3, n / 2, n));
+        }
+
+        // 8) Chaque mode : sortie finie, niveau gardé ; changements de mode et de phase sans saut
+        for (int mode = 0; mode < numSatModes; ++mode)
+        {
+            Engine e; e.prepare (fs, 512);
+            std::vector<float> l (n), r (n); music (l, r, fs, 11);
+            auto il = l;
+            Settings s; s.character = 1; s.lowFocus = 0.5f; s.satMode = mode;
+            run (e, l, r, s, 300);
+            bool finite = true; for (auto x : l) finite = finite && std::isfinite (x);
+            check (finite, "mode : sortie finie", mode);
+            const int lat = e.getLatency();
+            const double lvl = rmsDb (l, n / 2, n) - rmsDb (il, n / 2 - (size_t) lat, n - (size_t) lat);
+            check (std::abs (lvl) < 1.0, "mode : niveau garde", lvl);
+        }
+        {
+            Engine e; e.prepare (fs, 512);
+            std::vector<float> l (n), r (n); music (l, r, fs, 13);
+            Settings s; s.character = 0.8f; s.lowFocus = 0.5f;
+            double maxOut = 0; bool finite = true;
+            for (size_t pos = 0, k = 0; pos < n; pos += 256, ++k)
+            {
+                s.satMode = (int) ((k / 7) % numSatModes);
+                s.linearPhase = ((k / 40) % 2) == 0;
+                const int m = (int) std::min<size_t> (256, n - pos);
+                e.process (l.data() + pos, r.data() + pos, m, s);
+                for (int i = 0; i < m; ++i) { finite = finite && std::isfinite (l[pos + (size_t) i]); maxOut = std::max (maxOut, (double) std::abs (l[pos + (size_t) i])); }
+            }
+            check (finite && maxOut < 2.0, "changements de mode et de phase", maxOut);
+        }
+
         // 6) Silence puis signal énorme : pas d'explosion
         {
             Engine e; e.prepare (fs, 512);

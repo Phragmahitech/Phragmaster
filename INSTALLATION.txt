@@ -19,16 +19,22 @@ Utilisation
 -----------
 A mettre EN TETE de la chaine de master, avant clipper et limiteur, des le debut du mix.
 
-CHARACTER   Densite au-dessus de la coupure : saturation dont l'effet ne depend pas du
-            niveau d'entree, moins poussee pendant les attaques. Le bas n'y passe pas
-            (aucune intermodulation du kick et de la basse sur le reste).
-            Niveau compense automatiquement.
-LOW FOCUS   Mono sous la coupure (complet des 50 %), puis baisse du sub sous ~35 Hz
-            quand il depasse le corps du bas (55-130 Hz). Phase lineaire : les cretes
-            du kick ne montent pas.
+LOW FOCUS   (a gauche) Mono sous la coupure (complet des 50 %), puis baisse du sub
+            sous ~35 Hz quand il depasse le corps du bas (55-130 Hz).
+CHARACTER   (a droite) Densite au-dessus de la coupure : saturation dont l'effet ne
+            depend pas du niveau d'entree. Le bas n'y passe pas. Niveau compense.
+            Monte regulierement de 0 a 100 % (presque rien a 1 %).
+  Modes     TUBE     triode : harmonique 2, « bloom » avec le niveau
+            TAPE     impaires, compression des aigus, attaques un peu arrondies
+            IRON     transformateur : poids dans le bas-medium, aigus propres
+            CONSOLE  classe A, doux (la courbe de la v1.0)
+            CLIP     ecreteur doux : ne touche que les cretes du haut
+PHASE       LINEAR      phase parfaite, ~70 ms de latence (pour le master final)
+            NON-LINEAR  ~1 ms de latence (pour mixer) ; la phase du bas tourne un peu :
+                        cretes du kick +0,3 a +0,5 dB en moyenne, parfois +2 a 3 dB.
 CROSSOVER   Frequence de separation bas / haut (100 a 200 Hz, 140 par defaut).
 TRIM        Gain de sortie.
 DELTA       N'ecouter que ce que Phragmaster ajoute ou retire.
 BYPASS      Contournement avec la latence gardee (comparaison au meme instant).
 
-Latence : environ 70 ms a 44,1 / 48 kHz (compensee par le DAW).
+Latence : ~70 ms en LINEAR, ~0,7 ms en NON-LINEAR (compensee par le DAW).

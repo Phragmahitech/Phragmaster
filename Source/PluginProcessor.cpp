@@ -11,6 +11,14 @@ juce::StringArray PhragmasterAudioProcessor::crossoverNames()
     return names;
 }
 
+juce::StringArray PhragmasterAudioProcessor::satModeNames()
+{
+    juce::StringArray names;
+    for (auto* n : phragmaster::satModeNames)
+        names.add (n);
+    return names;
+}
+
 juce::AudioProcessorValueTreeState::ParameterLayout PhragmasterAudioProcessor::createParameterLayout()
 {
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
@@ -25,6 +33,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout PhragmasterAudioProcessor::c
     layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { lowFocusId, 1 }, "Low Focus",
                                                              juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 50.0f, percent));
     layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { crossoverId, 1 }, "Crossover", crossoverNames(), 2));
+    layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { satModeId, 1 }, "Mode", satModeNames(),
+                                                              (int) phragmaster::SatMode::console));
+    layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { phaseId, 1 }, "Phase", phaseNames(), 0));
     layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { trimId, 1 }, "Trim",
                                                              juce::NormalisableRange<float> (-12.0f, 12.0f, 0.1f), 0.0f, db));
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { deltaId, 1 }, "Delta", false));
@@ -45,9 +56,15 @@ namespace
     const std::vector<FactoryPreset>& factoryPresets()
     {
         static const std::vector<FactoryPreset> list {
+            // satMode : 0 TUBE, 1 TAPE, 2 IRON, 3 CONSOLE, 4 CLIP ; phase : 0 LINEAR, 1 NON-LINEAR
             { "DEFAULT", {} },
-            { "LIGHT TOUCH", { { "character", 25.0f }, { "lowFocus", 50.0f } } },
-            { "PHRAGMA", { { "character", 65.0f }, { "lowFocus", 75.0f } } },
+            { "LIGHT TOUCH", { { "character", 35.0f }, { "lowFocus", 50.0f } } },
+            { "PHRAGMA", { { "character", 70.0f }, { "lowFocus", 75.0f } } },
+            { "WARM TUBE", { { "character", 60.0f }, { "lowFocus", 60.0f }, { "satMode", 0.0f } } },
+            { "TAPE GLUE", { { "character", 60.0f }, { "lowFocus", 60.0f }, { "satMode", 1.0f } } },
+            { "IRON WEIGHT", { { "character", 65.0f }, { "lowFocus", 60.0f }, { "satMode", 2.0f } } },
+            { "CLIP PEAKS", { { "character", 60.0f }, { "lowFocus", 60.0f }, { "satMode", 4.0f } } },
+            { "MIXING (LOW LATENCY)", { { "character", 50.0f }, { "lowFocus", 60.0f }, { "phase", 1.0f } } },
             { "FULL", { { "character", 100.0f }, { "lowFocus", 100.0f } } },
             { "LOW FOCUS ONLY", { { "character", 0.0f }, { "lowFocus", 100.0f } } },
             { "CHARACTER ONLY", { { "character", 60.0f }, { "lowFocus", 0.0f } } },
@@ -140,6 +157,7 @@ bool PhragmasterAudioProcessor::isBusesLayoutSupported (const BusesLayout& layou
 
 void PhragmasterAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
+    engine.setLinearPhase (apvts.getRawParameterValue (phaseId)->load() < 0.5f);
     engine.prepare (sampleRate, samplesPerBlock);
     setLatencySamples (engine.getLatency());
 }
@@ -161,6 +179,8 @@ void PhragmasterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, 
     s.character = apvts.getRawParameterValue (characterId)->load() * 0.01f;
     s.lowFocus  = apvts.getRawParameterValue (lowFocusId)->load() * 0.01f;
     s.crossover = (int) apvts.getRawParameterValue (crossoverId)->load();
+    s.satMode   = (int) apvts.getRawParameterValue (satModeId)->load();
+    s.linearPhase = apvts.getRawParameterValue (phaseId)->load() < 0.5f;
     s.trimDb    = apvts.getRawParameterValue (trimId)->load();
     s.delta     = apvts.getRawParameterValue (deltaId)->load() > 0.5f;
     s.bypass    = apvts.getRawParameterValue (bypassId)->load() > 0.5f;
@@ -194,6 +214,10 @@ void PhragmasterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, 
     float outPk = 0.0f;
     for (int c = 0; c < numCh; ++c)
         outPk = juce::jmax (outPk, buffer.getMagnitude (c, 0, n));
+
+    // Bascule LINEAR / NON-LINEAR : la latence change, on la signale à l'hôte
+    if (engine.getLatency() != getLatencySamples())
+        setLatencySamples (engine.getLatency());
 
     subCut.store (engine.getSubCutDb(), std::memory_order_relaxed);
     harmonics.store (engine.getHarmonicsDb(), std::memory_order_relaxed);

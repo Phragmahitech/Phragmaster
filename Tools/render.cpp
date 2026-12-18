@@ -74,12 +74,24 @@ int main (int argc, char** argv)
 
     phragmaster::Engine e;
     if (const char* v = std::getenv ("PM_DRIVEMAX")) e.voicing.driveMaxDb = (float) std::atof (v);
-    if (const char* v = std::getenv ("PM_DRIVEMIN")) e.voicing.driveMinDb = (float) std::atof (v);
+    if (const char* v = std::getenv ("PM_SPANS"))
+    {
+        std::string str (v); size_t p0 = 0;
+        for (int m = 0; m < phragmaster::numSatModes; ++m) { e.voicing.modeSpanDb[m] = std::stof (str.substr (p0)); p0 = str.find (',', p0); if (p0 == std::string::npos) break; ++p0; }
+    }
+    if (const char* v = std::getenv ("PM_CURVE")) e.voicing.driveCurve = (float) std::atof (v);
+    if (const char* v = std::getenv ("PM_MODEDB"))
+    {
+        std::string str (v); size_t p0 = 0;
+        for (int m = 0; m < phragmaster::numSatModes; ++m) { e.voicing.modeDriveDb[m] = std::stof (str.substr (p0)); p0 = str.find (',', p0); if (p0 == std::string::npos) break; ++p0; }
+    }
     if (const char* v = std::getenv ("PM_SUBTARGET")) e.voicing.subTargetDb = (float) std::atof (v);
-    if (const char* v = std::getenv ("PM_PROTECT")) e.voicing.attackProtect = (float) std::atof (v);
+    const bool linear = ! (std::getenv ("PM_MINPHASE") && std::atoi (std::getenv ("PM_MINPHASE")) == 1);
+    e.setLinearPhase (linear);
     e.prepare (sr, 512);
     const int lat = e.getLatency();
-    phragmaster::Settings s; s.character = (float) std::atof (argv[3]); s.lowFocus = (float) std::atof (argv[4]); s.crossover = xo;
+    phragmaster::Settings s; s.character = (float) std::atof (argv[3]); s.lowFocus = (float) std::atof (argv[4]); s.crossover = xo; s.linearPhase = linear;
+    if (const char* v = std::getenv ("PM_MODE")) s.satMode = std::atoi (v);
 
     std::vector<float> l (n + (size_t) lat, 0.0f), r (n + (size_t) lat, 0.0f);
     for (size_t i = 0; i < n; ++i) { l[i] = L[a + i]; r[i] = R[a + i]; }

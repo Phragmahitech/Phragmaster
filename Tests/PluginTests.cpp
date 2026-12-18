@@ -81,9 +81,9 @@ static void testParameters()
     std::cout << "- parametres" << std::endl;
     auto p = makePlugin();
     auto& pm = asPm (*p);
-    for (auto* id : { Ids::characterId, Ids::lowFocusId, Ids::crossoverId, Ids::trimId, Ids::deltaId, Ids::bypassId })
+    for (auto* id : { Ids::characterId, Ids::lowFocusId, Ids::crossoverId, Ids::satModeId, Ids::phaseId, Ids::trimId, Ids::deltaId, Ids::bypassId })
         check (pm.apvts.getParameter (id) != nullptr, juce::String ("parametre manquant : ") + id);
-    check (p->getParameters().size() == 6, "nombre de parametres : " + juce::String (p->getParameters().size()));
+    check (p->getParameters().size() == 8, "nombre de parametres : " + juce::String (p->getParameters().size()));
     check (std::abs (pm.apvts.getRawParameterValue (Ids::characterId)->load() - 50.0f) < 1.0e-4f, "CHARACTER par defaut 50 %");
     check (Ids::crossoverNames()[(int) pm.apvts.getRawParameterValue (Ids::crossoverId)->load()] == "140 Hz", "coupure par defaut 140 Hz");
     check (p->getLatencySamples() > 0, "latence non annoncee");
@@ -194,7 +194,7 @@ static void testEditor (const juce::File& outputDir)
         return;
 
     auto& facade = editor->getFacade();
-    for (auto* id : { "character", "lowFocus", "trim", "delta", "bypass", "crossover" })
+    for (auto* id : { "character", "lowFocus", "trim", "delta", "bypass", "crossover", "mode0", "mode4", "phaseLinear", "phaseNonLinear" })
         check (facade.findControl (id) != nullptr, juce::String ("controle manquant : ") + id);
 
     // Le bouton DELTA pilote le paramètre
@@ -205,6 +205,29 @@ static void testEditor (const juce::File& outputDir)
         check (asPm (*p).apvts.getRawParameterValue (Ids::deltaId)->load() > 0.5f, "DELTA ne pilote pas le parametre");
         b->triggerClick();
         juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+    }
+
+    // Les boutons de mode et de phase pilotent les paramètres
+    if (auto* b = dynamic_cast<juce::Button*> (facade.findControl ("mode1")))
+    {
+        b->triggerClick();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+        check ((int) asPm (*p).apvts.getRawParameterValue (Ids::satModeId)->load() == 1, "bouton TAPE");
+        check (b->getToggleState(), "bouton TAPE non allume");
+    }
+    if (auto* b = dynamic_cast<juce::Button*> (facade.findControl ("phaseNonLinear")))
+    {
+        b->triggerClick();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+        check ((int) asPm (*p).apvts.getRawParameterValue (Ids::phaseId)->load() == 1, "bouton NON-LINEAR");
+        juce::AudioBuffer<float> io (2, 4096); juce::MidiBuffer midi; io.clear();
+        for (int k = 0; k < 30; ++k) p->processBlock (io, midi);
+        check (p->getLatencySamples() == phragmaster::Oversampler4::latency, "latence NON-LINEAR : " + juce::String (p->getLatencySamples()));
+        if (auto* lin = dynamic_cast<juce::Button*> (facade.findControl ("phaseLinear")))
+            lin->triggerClick();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+        for (int k = 0; k < 30; ++k) p->processBlock (io, midi);
+        check (p->getLatencySamples() > 1000, "latence LINEAR revenue");
     }
 
     // Le bouton de coupure suit le paramètre

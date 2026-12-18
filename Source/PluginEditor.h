@@ -74,13 +74,17 @@ private:
     void timerCallback() override;
     void showCrossoverMenu();
     void updateCrossoverText();
+    void updateChoiceButtons();
 
     PhragmasterAudioProcessor& audioProcessor;
     PhragmasterLookAndFeel lookAndFeel;
 
     juce::Slider characterKnob, focusKnob, trimKnob;
     juce::TextButton deltaButton { "DELTA" }, bypassButton { "BYPASS" }, crossoverButton { "140 Hz" };
-    std::unique_ptr<juce::ParameterAttachment> crossoverAttachment;
+    std::unique_ptr<juce::ParameterAttachment> crossoverAttachment, modeAttachment, phaseAttachment;
+    juce::TextButton modeButtons[phragmaster::numSatModes];
+    juce::TextButton phaseButtons[2];
+    int modeIndex = (int) phragmaster::SatMode::console, phaseIndex = 0;
 
     std::vector<std::unique_ptr<APVTS::SliderAttachment>> sliderAttachments;
     std::vector<std::unique_ptr<APVTS::ButtonAttachment>> buttonAttachments;

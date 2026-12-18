@@ -220,8 +220,19 @@ void PhragmasterLookAndFeel::getIdealPopupMenuItemSize (const juce::String& item
 // Façade (900 x 540)
 namespace
 {
-    const juce::Rectangle<int> characterArea { 24, 80, 418, 340 };
-    const juce::Rectangle<int> focusArea     { 458, 80, 418, 340 };
+    // LOW FOCUS à gauche, CHARACTER à droite
+    const juce::Rectangle<int> focusArea     { 24, 80, 418, 340 };
+    const juce::Rectangle<int> characterArea { 458, 80, 418, 340 };
+
+    const char* modeCaption (int mode)
+    {
+        static const char* captions[] = { "TRIODE  /  EVEN HARMONICS  /  BLOOM",
+                                          "TAPE  /  ODD  /  HIGH-END COMPRESSION",
+                                          "TRANSFORMER  /  LOW-MID WEIGHT",
+                                          "CLASS A  /  SOFT GLUE",
+                                          "SOFT CLIP  /  PEAKS ONLY" };
+        return captions[juce::jlimit (0, phragmaster::numSatModes - 1, mode)];
+    }
     const juce::Rectangle<int> outputArea    { 24, 436, 852, 88 };
 
     juce::Rectangle<float> readoutArea (juce::Rectangle<int> panel)
@@ -238,13 +249,34 @@ PhragmasterFacade::PhragmasterFacade (PhragmasterAudioProcessor& p)
     setSize (width, height);
 
     knob (characterKnob, P::characterId, "CHARACTER",
-          { characterArea.getCentreX() - 100, characterArea.getY() + 22, 200, 206 }, true, L::accent());
+          { characterArea.getCentreX() - 92, characterArea.getY() + 16, 184, 190 }, true, L::accent());
     knob (focusKnob, P::lowFocusId, "LOW FOCUS",
-          { focusArea.getCentreX() - 100, focusArea.getY() + 22, 200, 206 }, true, L::lilac());
+          { focusArea.getCentreX() - 92, focusArea.getY() + 16, 184, 190 }, true, L::lilac());
+
+    // Modes de saturation, juste sous CHARACTER
+    {
+        const auto names = P::satModeNames();
+        const int w = 72, gap = 6, total = phragmaster::numSatModes * w + (phragmaster::numSatModes - 1) * gap;
+        int x = characterArea.getCentreX() - total / 2;
+        for (int m = 0; m < phragmaster::numSatModes; ++m)
+        {
+            auto& b = modeButtons[m];
+            b.setButtonText (names[m]);
+            b.setComponentID ("mode" + juce::String (m));
+            b.setBounds (x, characterArea.getY() + 210, w, 24);
+            b.setWantsKeyboardFocus (false);
+            b.onClick = [this, m] { if (modeAttachment != nullptr) modeAttachment->setValueAsCompleteGesture ((float) m); };
+            addAndMakeVisible (b);
+            x += w + gap;
+        }
+        modeAttachment = std::make_unique<juce::ParameterAttachment> (*audioProcessor.apvts.getParameter (P::satModeId),
+                                                                       [this] (float value) { modeIndex = juce::roundToInt (value); updateChoiceButtons(); });
+        modeAttachment->sendInitialUpdate();
+    }
 
     // Sortie
     crossoverButton.setComponentID ("crossover");
-    crossoverButton.setBounds (outputArea.getX() + 112, outputArea.getY() + 36, 86, 30);
+    crossoverButton.setBounds (outputArea.getX() + 96, outputArea.getY() + 36, 74, 30);
     crossoverButton.setWantsKeyboardFocus (false);
     crossoverButton.onClick = [this] { showCrossoverMenu(); };
     addAndMakeVisible (crossoverButton);
@@ -252,10 +284,32 @@ PhragmasterFacade::PhragmasterFacade (PhragmasterAudioProcessor& p)
                                                                         [this] (float value) { crossoverIndex = juce::roundToInt (value); updateCrossoverText(); });
     crossoverAttachment->sendInitialUpdate();
 
-    knob (trimKnob, P::trimId, "TRIM", { outputArea.getX() + 220, outputArea.getY() + 8, 76, 76 }, false, L::accent());
+    // Phase de la séparation
+    {
+        const auto names = P::phaseNames();
+        const int widths[] = { 66, 92 };
+        int x = outputArea.getX() + 184;
+        for (int i = 0; i < 2; ++i)
+        {
+            auto& b = phaseButtons[i];
+            b.setButtonText (names[i]);
+            b.setComponentID (i == 0 ? "phaseLinear" : "phaseNonLinear");
+            b.setBounds (x, outputArea.getY() + 36, widths[i], 30);
+            b.setWantsKeyboardFocus (false);
+            b.getProperties().set ("colour", (juce::int64) L::lilac().getARGB());
+            b.onClick = [this, i] { if (phaseAttachment != nullptr) phaseAttachment->setValueAsCompleteGesture ((float) i); };
+            addAndMakeVisible (b);
+            x += widths[i] + 4;
+        }
+        phaseAttachment = std::make_unique<juce::ParameterAttachment> (*audioProcessor.apvts.getParameter (P::phaseId),
+                                                                        [this] (float value) { phaseIndex = juce::roundToInt (value); updateChoiceButtons(); });
+        phaseAttachment->sendInitialUpdate();
+    }
+
+    knob (trimKnob, P::trimId, "TRIM", { outputArea.getX() + 352, outputArea.getY() + 10, 66, 74 }, false, L::accent());
     trimKnob.getProperties().set ("bipolar", true);
-    toggle (deltaButton, P::deltaId, { outputArea.getX() + 316, outputArea.getY() + 36, 76, 30 });
-    toggle (bypassButton, P::bypassId, { outputArea.getX() + 400, outputArea.getY() + 36, 86, 30 });
+    toggle (deltaButton, P::deltaId, { outputArea.getX() + 430, outputArea.getY() + 36, 66, 30 });
+    toggle (bypassButton, P::bypassId, { outputArea.getX() + 502, outputArea.getY() + 36, 76, 30 });
     deltaButton.getProperties().set ("colour", (juce::int64) L::mauve().getARGB());
 
     // Presets
@@ -270,6 +324,8 @@ PhragmasterFacade::~PhragmasterFacade()
 {
     stopTimer();
     crossoverAttachment.reset();
+    modeAttachment.reset();
+    phaseAttachment.reset();
     setLookAndFeel (nullptr);
 }
 
@@ -307,6 +363,15 @@ void PhragmasterFacade::toggle (juce::TextButton& b, const char* id, juce::Recta
     b.setWantsKeyboardFocus (false);
     addAndMakeVisible (b);
     buttonAttachments.push_back (std::make_unique<APVTS::ButtonAttachment> (audioProcessor.apvts, id, b));
+}
+
+void PhragmasterFacade::updateChoiceButtons()
+{
+    for (int m = 0; m < phragmaster::numSatModes; ++m)
+        modeButtons[m].setToggleState (m == modeIndex, juce::dontSendNotification);
+    for (int i = 0; i < 2; ++i)
+        phaseButtons[i].setToggleState (i == phaseIndex, juce::dontSendNotification);
+    repaint();
 }
 
 void PhragmasterFacade::updateCrossoverText()
@@ -347,7 +412,7 @@ void PhragmasterFacade::timerCallback()
 
     repaint (readoutArea (characterArea).toNearestInt().expanded (2));
     repaint (readoutArea (focusArea).toNearestInt().expanded (2));
-    repaint (outputArea.withTrimmedLeft (500));
+    repaint (outputArea.withTrimmedLeft (590));
 }
 
 void PhragmasterFacade::paint (juce::Graphics& g)
@@ -380,13 +445,17 @@ void PhragmasterFacade::paint (juce::Graphics& g)
 
     g.setColour (L::dim());
     g.setFont (lookAndFeel.font (9.0f, true, 0.2f));
-    g.drawText ("DENSITY ABOVE " + xo + "  /  ATTACKS PRESERVED", characterArea.toFloat().withY ((float) characterArea.getY() + 234.0f).withHeight (14.0f),
+    g.drawText (juce::String (modeCaption (modeIndex)) + "  /  ABOVE " + xo, characterArea.toFloat().withY ((float) characterArea.getY() + 238.0f).withHeight (14.0f),
                 juce::Justification::centred, false);
-    g.drawText ("MONO BELOW " + xo + "  /  SUB RUMBLE CONTROL", focusArea.toFloat().withY ((float) focusArea.getY() + 234.0f).withHeight (14.0f),
+    g.drawText ("MONO BELOW " + xo + "  /  SUB RUMBLE CONTROL", focusArea.toFloat().withY ((float) focusArea.getY() + 238.0f).withHeight (14.0f),
                 juce::Justification::centred, false);
 
     g.setFont (lookAndFeel.font (9.5f, true, 0.18f));
-    g.drawText ("CROSSOVER", juce::Rectangle<float> ((float) outputArea.getX() + 14.0f, (float) outputArea.getY() + 36.0f, 96.0f, 30.0f),
+    g.drawText ("CROSSOVER", juce::Rectangle<float> ((float) outputArea.getX() + 14.0f, (float) outputArea.getY() + 36.0f, 80.0f, 30.0f),
+                juce::Justification::centredLeft, false);
+    g.setFont (lookAndFeel.font (8.5f, true, 0.2f));
+    g.drawText ("PHASE  " + juce::String (phaseIndex == 0 ? "/  ~70 MS LATENCY" : "/  ~1 MS LATENCY"),
+                juce::Rectangle<float> ((float) outputArea.getX() + 184.0f, (float) outputArea.getY() + 16.0f, 170.0f, 16.0f),
                 juce::Justification::centredLeft, false);
 }
 
@@ -455,7 +524,7 @@ void PhragmasterFacade::paintOverChildren (juce::Graphics& g)
 
     // Crêtes entrée / sortie
     {
-        auto area = juce::Rectangle<float> ((float) outputArea.getX() + 510.0f, (float) outputArea.getY() + 30.0f, 324.0f, 44.0f);
+        auto area = juce::Rectangle<float> ((float) outputArea.getX() + 596.0f, (float) outputArea.getY() + 30.0f, 240.0f, 44.0f);
         for (int i = 0; i < 2; ++i)
         {
             auto row = area.removeFromTop (22.0f).reduced (0.0f, 5.0f);

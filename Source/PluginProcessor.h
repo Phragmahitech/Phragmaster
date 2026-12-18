@@ -11,6 +11,8 @@ public:
     static constexpr const char* characterId = "character";
     static constexpr const char* lowFocusId  = "lowFocus";
     static constexpr const char* crossoverId = "crossover";
+    static constexpr const char* satModeId   = "satMode";
+    static constexpr const char* phaseId     = "phase";
     static constexpr const char* trimId      = "trim";
     static constexpr const char* deltaId     = "delta";
     static constexpr const char* bypassId    = "bypass";
@@ -18,6 +20,8 @@ public:
     /** Paramètres qui ne vont pas dans les presets (écoute, contournement). */
     static juce::StringArray transientParameters()      { return { deltaId, bypassId }; }
     static juce::StringArray crossoverNames();
+    static juce::StringArray satModeNames();
+    static juce::StringArray phaseNames()               { return { "LINEAR", "NON-LINEAR" }; }
 
     PhragmasterAudioProcessor();
     ~PhragmasterAudioProcessor() override = default;

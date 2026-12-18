@@ -97,6 +97,34 @@ namespace phragmaster
             set ((1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + al, -2 * c, 1 - al);
         }
 
+        /** Passe-bas / passe-haut du 1er ordre (Butterworth, transformée bilinéaire). */
+        void lowpass1 (double f, double fs) noexcept
+        {
+            const double K = std::tan (pi * f / fs);
+            set (K, K, 0.0, K + 1.0, K - 1.0, 0.0);
+        }
+
+        void highpass1 (double f, double fs) noexcept
+        {
+            const double K = std::tan (pi * f / fs);
+            set (1.0, -1.0, 0.0, K + 1.0, K - 1.0, 0.0);
+        }
+
+        /** Plateau aigu (RBJ, pente S = 1). Les versions +g et -g sont exactement inverses. */
+        void highShelf (double f, double fs, double gainDb) noexcept
+        {
+            const double A = std::pow (10.0, gainDb / 40.0);
+            const double w = 2.0 * pi * f / fs, c = std::cos (w), sn = std::sin (w);
+            const double al = sn / 2.0 * std::sqrt (2.0);
+            const double sa = 2.0 * std::sqrt (A) * al;
+            set (A * ((A + 1) + (A - 1) * c + sa),
+                 -2 * A * ((A - 1) + (A + 1) * c),
+                 A * ((A + 1) + (A - 1) * c - sa),
+                 (A + 1) - (A - 1) * c + sa,
+                 2 * ((A - 1) - (A + 1) * c),
+                 (A + 1) - (A - 1) * c - sa);
+        }
+
         /** Plateau grave (RBJ, pente S = 1) ; f = fréquence à mi-gain. */
         void lowShelf (double f, double fs, double gainDb) noexcept
         {
@@ -335,11 +363,18 @@ namespace phragmaster
     };
 
     //==========================================================================
+    //==========================================================================
+    enum class SatMode { tube = 0, tape, iron, console, clip };
+    static constexpr int numSatModes = 5;
+    static constexpr const char* satModeNames[] = { "TUBE", "TAPE", "IRON", "CONSOLE", "CLIP" };
+
     struct Settings
     {
         float character = 0.5f;      // 0..1
         float lowFocus  = 0.5f;      // 0..1
         int crossover   = 2;         // index dans crossoverFrequencies
+        int satMode     = (int) SatMode::console;
+        bool linearPhase = true;     // false : séparation à phase minimale, latence ~0,7 ms
         float trimDb    = 0.0f;
         bool delta      = false;     // n'écouter que ce que le plugin ajoute ou retire
         bool bypass     = false;     // sans effet, latence gardée
@@ -348,17 +383,121 @@ namespace phragmaster
     static constexpr float crossoverFrequencies[] = { 100.0f, 120.0f, 140.0f, 160.0f, 180.0f, 200.0f };
     static constexpr int numCrossovers = 6;
 
-    /** Réglages internes (la « signature »). Calés sur les mesures du 2026-12-16 (voir notes de projet). */
+    /** Réglages internes. Calés sur les mesures (voir notes de projet). */
     struct Voicing
     {
-        float driveMinDb     = 0.0f;     // drive à CHARACTER = 0 (+ fondu d'entrée)
-        float driveMaxDb     = 12.0f;    // drive à CHARACTER = 100 %
-        float asymmetry      = 0.22f;    // part d'harmoniques paires
-        float attackProtect  = 0.7f;     // 1 = attaques épargnées
+        float driveMaxDb     = 12.0f;    // drive à CHARACTER = 100 % (inchangé depuis la v1.0)
+        float driveCurve     = 1.0f;
         float peakRef        = 5.0f;     // crête typique au-dessus du RMS (×) où la saturation commence à 0 dB de drive
         float subTargetDb    = -20.0f;   // sub / corps (55–130 Hz) visé : les masters de référence (Xenrox, Inner Coma) restent intacts
         float subMaxCutDb    = 15.0f;    // baisse maximale de la bande sub
         float subSplitHz     = 35.0f;    // bande sub : passe-bas à phase linéaire, -6 dB ici, ~0 au-dessus de 60 Hz
+
+        // Par mode : décalage de drive (même quantité d'harmoniques à réglage égal) et protection des attaques
+        // Course du drive (dB entre 100 % et 0 %) : plus courte pour les courbes impaires (les harmoniques montent
+        // 2 dB par dB de drive) et pour CLIP (seuil) : harmoniques ~ -55 à -60 dB à 1 %, montée régulière jusqu'à 100 %.
+        float modeSpanDb[numSatModes]   = { 46.0f, 28.0f, 28.0f, 42.0f, 22.0f };
+        float modeDriveDb[numSatModes]  = { 1.0f, -1.5f, 5.0f, 0.0f, 0.0f };
+        float modeProtect[numSatModes]  = { 0.6f, 0.35f, 0.6f, 0.7f, 0.0f };
+    };
+
+    //==========================================================================
+    /**
+        Les cinq modèles de saturation, à 4× la fréquence d'échantillonnage. Chacun rend un RÉSIDU
+        (ce qu'il ajoute), en unités du signal : sortie = entrée + résidu. À très bas niveau, le résidu tend vers 0
+        (aucune coloration linéaire), sauf ce qui est propre au modèle.
+
+        TUBE    triode simple : courbe asymétrique (conduction de grille côté positif = genou plus dur,
+                coupure progressive côté négatif) → harmonique 2 dominante, spectre qui décroît ;
+                point de repos qui se déplace avec le niveau (« bloom »), comme une grille qui se charge.
+        TAPE    préaccentuation des aigus avant saturation puis désaccentuation exacte (comme l'égalisation
+                d'enregistrement) → les aigus saturent plus tôt : compression des aigus propre à la bande ;
+                courbe symétrique douce (harmonique 3) ; attaques un peu arrondies.
+        IRON    transformateur : le noyau sature sur le flux (intégrale de la tension), donc d'autant plus
+                que la fréquence est basse → harmoniques impaires surtout sur le bas-médium (poids), aigus quasi propres.
+        CONSOLE étage classe A : tanh avec un peu d'asymétrie (2 + 3), doux, « colle ». (= courbe de la v1.0)
+        CLIP    écrêteur doux à genou : rien sous le seuil, puis arrondi ; harmoniques impaires, retombée rapide ;
+                pas de protection des attaques : il rabote les crêtes du haut (le bas n'y passe jamais).
+    */
+    class Saturator
+    {
+    public:
+        void prepare (double sampleRate4x)
+        {
+            fs4 = sampleRate4x;
+            tapePre.highShelf (5000.0, fs4, 8.0);
+            tapeDe.highShelf (5000.0, fs4, -8.0);
+            ironCoef = std::exp (-2.0 * pi * 200.0 / fs4);
+            biasAtt = std::exp (-1.0 / (0.005 * fs4));
+            biasRel = std::exp (-1.0 / (0.060 * fs4));
+            reset();
+        }
+
+        void reset() noexcept
+        {
+            tapePre.reset(); tapeDe.reset();
+            phi = 0.0; bias = 0.0;
+        }
+
+        /** u : échantillon (4×), G : gain de normalisation (u × G ≈ 1 sur les crêtes au drive 0 dB). */
+        double residual (SatMode mode, double u, double G) noexcept
+        {
+            switch (mode)
+            {
+                case SatMode::tube:
+                {
+                    const double v = u * G;
+                    const double target = std::max (0.0, v);
+                    const double k = target > bias ? biasAtt : biasRel;
+                    bias = k * bias + (1.0 - k) * target;
+                    const double sh = std::min (1.5, 0.35 * bias);
+                    const double slope = 1.0 / ((1.0 + 0.5 * sh) * (1.0 + 0.5 * sh));   // T'(-sh)
+                    const double y = (triode (v - sh) - triode (-sh)) / slope;
+                    return (y - v) / G;
+                }
+                case SatMode::tape:
+                {
+                    const double e = tapePre.process (u);
+                    const double v = e * G;
+                    const double r = (std::tanh (v) - v) / G;
+                    return tapeDe.process (r);
+                }
+                case SatMode::iron:
+                {
+                    phi = ironCoef * phi + (1.0 - ironCoef) * u;
+                    const double v = phi * G * 2.0;
+                    return 0.5 * (std::tanh (v) - v) / G;
+                }
+                case SatMode::console:
+                {
+                    constexpr double b = 0.22;
+                    static const double tb = std::tanh (b), sech2 = 1.0 - tb * tb;
+                    const double v = u * G;
+                    return ((std::tanh (v + b) - tb) / sech2 - v) / G;
+                }
+                case SatMode::clip:
+                default:
+                {
+                    constexpr double knee = 0.55;
+                    const double v = u * G, a = std::abs (v);
+                    if (a <= knee)
+                        return 0.0;
+                    const double y = knee + (1.0 - knee) * std::tanh ((a - knee) / (1.0 - knee));
+                    return (std::copysign (y, v) - v) / G;
+                }
+            }
+        }
+
+    private:
+        /** Triode : genou plus dur côté positif (conduction de grille), coupure progressive côté négatif ; pente 1 en 0. */
+        static double triode (double x) noexcept
+        {
+            return x >= 0.0 ? std::tanh (1.5 * x) / 1.5 : x / (1.0 - 0.5 * x);
+        }
+
+        double fs4 = 192000.0, ironCoef = 0.0, biasAtt = 0.0, biasRel = 0.0;
+        Biquad tapePre, tapeDe;
+        double phi = 0.0, bias = 0.0;
     };
 
     //==========================================================================
@@ -366,6 +505,9 @@ namespace phragmaster
     {
     public:
         Voicing voicing;
+
+        /** À appeler hors du fil audio, avant prepare() (ou après, puis prepare() à nouveau). */
+        void setLinearPhase (bool linear) noexcept      { linearPhase = linear; }
 
         void prepare (double sampleRate, int /*maxBlock*/)
         {
@@ -383,11 +525,17 @@ namespace phragmaster
             setCrossover (2, true);
 
             const int firDelay = firBlock + (firLength - 1) / 2;
-            latency = firDelay + Oversampler4::latency;
+            latencyLinear = firDelay + Oversampler4::latency;
+            latencyMinimum = Oversampler4::latency;
             for (auto& d : highDelay) d.prepare (firDelay);
             for (auto& d : lowDelay)  d.prepare (Oversampler4::latency);
             for (auto& d : directHigh) d.prepare (Oversampler4::latency);
-            for (auto& d : dryDelay)  d.prepare (latency);
+            for (auto& d : dryLinear) d.prepare (latencyLinear);
+            for (auto& d : dryMinimum) d.prepare (latencyMinimum);
+            for (auto& d : refMinimum) d.prepare (latencyMinimum);
+            for (auto& ch : sat)
+                for (auto& m : ch)
+                    m.prepare (fs * 4.0);
 
             envCoef  = coef (0.25);
             slowCoef = coef (0.030);
@@ -398,6 +546,13 @@ namespace phragmaster
             subEnvCoef = coef (0.06);
             subAtt = coef (0.03);
             subRel = coef (0.2);
+            modeStep = 1.0 / (0.03 * fs);
+            phaseOutStep = 1.0 / (0.004 * fs);
+            phaseInStep = 1.0 / (0.012 * fs);
+
+            subLpMin[0].lowpass (40.0, fs); subLpMin[1].lowpass (40.0, fs);
+            subShelf.lowShelf (30.0, fs, 0.0);
+            appliedShelf = 0.0;
 
             reset();
         }
@@ -406,22 +561,25 @@ namespace phragmaster
         {
             for (auto& c : conv) c.reset();
             subConv.reset();
-            for (auto& d : highDelay) d.reset();
-            for (auto& d : lowDelay) d.reset();
-            for (auto& d : directHigh) d.reset();
-            for (auto& d : dryDelay) d.reset();
+            resetSplit();
             for (auto& o : os) o.reset();
             for (auto& b : residualHp) b.reset();
             for (auto& b : bodyF) b.reset();
+            for (auto& ch : sat)
+                for (auto& m : ch)
+                    m.reset();
             env = 1.0e-6; slowEnv = 1.0e-6; fastEnv = 0.0;
             pIn = pOut = 1.0e-9; compGain = 1.0;
             pSub = pBody = 1.0e-12;
             subCut = 0.0;
-            charNow = focusNow = 0.0f; bypassNow = 0.0f;
+            charNow = focusNow = 0.0; bypassNow = 0.0;
             residualPower = highPower = 1.0e-12;
+            modeFade = 1.0;
+            phaseGain = 1.0; pendingPhase = -1;
         }
 
-        int getLatency() const noexcept         { return latency; }
+        int getLatency() const noexcept         { return linearPhase ? latencyLinear : latencyMinimum; }
+        bool isLinearPhase() const noexcept     { return linearPhase; }
 
         /** Ce qui est retiré au sub en ce moment (dB, positif). */
         float getSubCutDb() const noexcept      { return (float) subCut; }
@@ -440,8 +598,15 @@ namespace phragmaster
             for (auto& c : conv)
                 c.setKernel (kernels[index], immediate);
             for (auto& b : residualHp)
-            {
                 b.highpass (xoverHz, fs);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                // Linkwitz-Riley 12 dB/oct (deux Butterworth du 1er ordre, haut inversé) : bas + haut = passe-tout
+                // du 1er ordre. Choisi plutôt qu'un 24 dB/oct : la phase tourne deux fois moins, et les crêtes
+                // du kick montent de < 1 dB au lieu de 2 à 4 dB (mesuré sur les premasters de Mael).
+                lrLow[ch][0].lowpass1 (xoverHz, fs);  lrLow[ch][1].lowpass1 (xoverHz, fs);
+                lrHigh[ch][0].highpass1 (xoverHz, fs); lrHigh[ch][1].highpass1 (xoverHz, fs);
+                sideHp[ch].highpass (xoverHz, fs);
             }
             bodyF[0].lowpass (130.0, fs); bodyF[1].highpass (55.0, fs);
         }
@@ -451,33 +616,87 @@ namespace phragmaster
             setCrossover (s.crossover, false);
             const auto& v = voicing;
             const float trim = std::pow (10.0f, s.trimDb / 20.0f);
-            const double sech2 = 1.0 - std::tanh ((double) v.asymmetry) * std::tanh ((double) v.asymmetry);
-            const double tb = std::tanh ((double) v.asymmetry);
+            const int wantedMode = std::clamp (s.satMode, 0, numSatModes - 1);
 
             for (int i = 0; i < n; ++i)
             {
+                // ---- Changement de phase : fondu de sortie, bascule, fondu d'entrée (la latence change)
+                if (pendingPhase < 0 && s.linearPhase != linearPhase)
+                    pendingPhase = s.linearPhase ? 1 : 0;
+                if (pendingPhase >= 0)
+                {
+                    phaseGain -= phaseOutStep;
+                    if (phaseGain <= 0.0)
+                    {
+                        phaseGain = 0.0;
+                        linearPhase = pendingPhase == 1;
+                        pendingPhase = -1;
+                        resetSplit();
+                    }
+                }
+                else if (phaseGain < 1.0)
+                    phaseGain = std::min (1.0, phaseGain + phaseInStep);
+
+                // ---- Changement de mode : fondu croisé de 30 ms entre l'ancien et le nouveau résidu
+                if (wantedMode != activeMode && modeFade >= 1.0)
+                {
+                    previousMode = activeMode;
+                    activeMode = wantedMode;
+                    modeFade = 0.0;
+                    for (auto& ch : sat)
+                        ch[activeMode].reset();
+                }
+                if (modeFade < 1.0)
+                    modeFade = std::min (1.0, modeFade + modeStep);
+
                 charNow  += (1.0 - smooth) * ((double) s.character - charNow);
                 focusNow += (1.0 - smooth) * ((double) s.lowFocus - focusNow);
                 bypassNow += (1.0 - smooth) * ((s.bypass ? 1.0 : 0.0) - bypassNow);
                 if (std::abs (bypassNow - (s.bypass ? 1.0 : 0.0)) < 1.0e-6) bypassNow = s.bypass ? 1.0 : 0.0;
 
                 const float xl = left[i], xr = right[i];
-                const float dl = dryDelay[0].process (xl), dr = dryDelay[1].process (xr);
+                const float dl = linearPhase ? dryLinear[0].process (xl) : dryMinimum[0].process (xl);
+                const float dr = linearPhase ? dryLinear[1].process (xr) : dryMinimum[1].process (xr);
+                if (linearPhase) { dryMinimum[0].process (xl); dryMinimum[1].process (xr); }
+                else             { dryLinear[0].process (xl);  dryLinear[1].process (xr); }
 
-                // Séparation
+                // ---- Séparation
                 const float mIn = 0.5f * (xl + xr), sIn = 0.5f * (xl - xr);
-                float lowM = conv[0].process (mIn);
-                float lowS = conv[1].process (sIn);
-                const float subM = subConv.process (mIn);
-                const float xlD = highDelay[0].process (xl), xrD = highDelay[1].process (xr);
-                const float hl = xlD - (lowM + lowS), hr = xrD - (lowM - lowS);
+                float lowM, lowS, hl, hr, subM = 0.0f;
+                float refL = 0.0f, refR = 0.0f;   // référence de DELTA en phase minimale (bas + haut non traités)
+
+                if (linearPhase)
+                {
+                    lowM = conv[0].process (mIn);
+                    lowS = conv[1].process (sIn);
+                    subM = subConv.process (mIn);
+                    const float xlD = highDelay[0].process (xl), xrD = highDelay[1].process (xr);
+                    hl = xlD - (lowM + lowS);
+                    hr = xrD - (lowM - lowS);
+                }
+                else
+                {
+                    lowM = (float) lrLow[0][1].process (lrLow[0][0].process (mIn));
+                    lowS = (float) lrLow[1][1].process (lrLow[1][0].process (sIn));
+                    const float hM = -(float) lrHigh[0][1].process (lrHigh[0][0].process (mIn));
+                    const float hS = -(float) lrHigh[1][1].process (lrHigh[1][0].process (sIn));
+                    refL = refMinimum[0].process ((lowM + lowS) + (hM + hS));
+                    refR = refMinimum[1].process ((lowM - lowS) + (hM - hS));
+                    // Pente douce : le côté du haut contient encore du grave. Pour le mono de LOW FOCUS,
+                    // un passe-haut 24 dB/oct sur ce côté (comme un « mono maker ») complète la mise en mono.
+                    const float hSf = (float) sideHp[1].process (sideHp[0].process (hS));
+                    const float mono = (float) std::min (1.0, 2.0 * focusNow);
+                    const float hSm = hS + mono * (hSf - hS);
+                    hl = hM + hSm;
+                    hr = hM - hSm;
+                }
 
                 // ---- LOW FOCUS
                 const double f = focusNow;
                 lowS *= (float) (1.0 - std::min (1.0, 2.0 * f));
 
                 {
-                    const double sub = subM;
+                    const double sub = linearPhase ? (double) subM : subLpMin[1].process (subLpMin[0].process (lowM));
                     const double body = bodyF[1].process (bodyF[0].process (lowM));
                     pSub  = subEnvCoef * pSub  + (1.0 - subEnvCoef) * sub * sub;
                     pBody = subEnvCoef * pBody + (1.0 - subEnvCoef) * body * body;
@@ -492,10 +711,28 @@ namespace phragmaster
                     const double k = target > subCut ? subAtt : subRel;
                     subCut = k * subCut + (1.0 - k) * target;
 
-                    // Bande sub à phase linéaire (même retard que le bas) : on la baisse sans tourner la phase,
-                    // donc sans faire monter les crêtes du kick.
-                    const double g = std::pow (10.0, -subCut / 20.0);
-                    lowM -= (float) ((1.0 - g) * subM);
+                    if (linearPhase)
+                    {
+                        // Bande sub à phase linéaire (même retard que le bas) : baissée sans tourner la phase
+                        const double g = std::pow (10.0, -subCut / 20.0);
+                        lowM -= (float) ((1.0 - g) * subM);
+                    }
+                    else
+                    {
+                        // Phase minimale : plateau grave dynamique (coefficients mis à jour toutes les 16 éch.)
+                        if (++shelfCounter >= 16)
+                        {
+                            shelfCounter = 0;
+                            if (std::abs (subCut - appliedShelf) > 0.02)
+                            {
+                                subShelf.lowShelf (30.0, fs, -subCut);
+                                appliedShelf = subCut;
+                            }
+                        }
+                        const float shelved = (float) subShelf.process (lowM);
+                        if (appliedShelf > 0.0 || f > 0.0)
+                            lowM = shelved;
+                    }
                 }
 
                 const float lowL = lowDelay[0].process (lowM + lowS);
@@ -510,11 +747,18 @@ namespace phragmaster
                 fastEnv = mag > fastEnv ? fastAtt * fastEnv + (1.0 - fastAtt) * mag : fastRel * fastEnv + (1.0 - fastRel) * mag;
 
                 const double rms = std::sqrt (env) + 1.0e-6;
-                const double transientDb = 20.0 * std::log10 ((fastEnv + 1.0e-9) / (std::sqrt (slowEnv) * 1.41421356 + 1.0e-9)) - 3.0;
-                const double driveDb = v.driveMinDb + c * (v.driveMaxDb - v.driveMinDb)
-                                     - v.attackProtect * std::max (0.0, transientDb);
-                const double G = std::pow (10.0, driveDb / 20.0) / ((double) v.peakRef * rms);
-                const double wet = std::min (1.0, c / 0.12);
+                const double transientDb = std::max (0.0, 20.0 * std::log10 ((fastEnv + 1.0e-9) / (std::sqrt (slowEnv) * 1.41421356 + 1.0e-9)) - 3.0);
+                // Courbe du bouton : 100 % = drive maximal ; en dessous, le drive descend vite (en dB),
+                // pour que la quantité d'harmoniques (en dB) monte régulièrement sur toute la course.
+                const double oneMinus = std::pow (1.0 - c, v.driveCurve);
+                auto gainFor = [&] (int m)
+                {
+                    const double d = v.driveMaxDb - v.modeSpanDb[m] * oneMinus + v.modeDriveDb[m] - v.modeProtect[m] * transientDb;
+                    return std::pow (10.0, d / 20.0) / ((double) v.peakRef * rms);
+                };
+                const double Gnew = gainFor (activeMode);
+                const double Gold = modeFade < 1.0 ? gainFor (previousMode) : 0.0;
+                const double wet = std::min (1.0, c / 0.02);   // seulement pour partir de zéro sans saut
 
                 float res[2];
                 const float hin[2] = { hl, hr };
@@ -524,9 +768,10 @@ namespace phragmaster
                     os[ch].up (hin[ch], u);
                     for (int p = 0; p < 4; ++p)
                     {
-                        const double vv = (double) u[p] * G;
-                        const double sat = (std::tanh (vv + v.asymmetry) - tb) / sech2;
-                        r[p] = (float) (sat / G - (double) u[p]);
+                        double rr = sat[ch][activeMode].residual ((SatMode) activeMode, (double) u[p], Gnew);
+                        if (modeFade < 1.0)
+                            rr = modeFade * rr + (1.0 - modeFade) * sat[ch][previousMode].residual ((SatMode) previousMode, (double) u[p], Gold);
+                        r[p] = (float) rr;
                     }
                     const float z = os[ch].down (r);
                     res[ch] = (float) (residualHp[ch].process (z) * wet);
@@ -551,35 +796,61 @@ namespace phragmaster
 
                 if (s.delta)
                 {
-                    yl -= dl;
-                    yr -= dr;
+                    // En phase minimale, la référence est le signal séparé puis recombiné (même phase que la sortie)
+                    yl -= linearPhase ? dl : refL;
+                    yr -= linearPhase ? dr : refR;
                 }
 
                 const float b = (float) bypassNow;
-                left[i]  = yl + b * (dl - yl);
-                right[i] = yr + b * (dr - yr);
+                const float pg = (float) phaseGain;
+                left[i]  = pg * (yl + b * (dl - yl));
+                right[i] = pg * (yr + b * (dr - yr));
             }
         }
 
     private:
         double coef (double seconds) const      { return std::exp (-1.0 / (seconds * fs)); }
 
+        void resetSplit()
+        {
+            for (auto& c : conv) c.reset();
+            subConv.reset();
+            for (auto& d : highDelay) d.reset();
+            for (auto& d : lowDelay) d.reset();
+            for (auto& d : directHigh) d.reset();
+            for (auto& d : dryLinear) d.reset();
+            for (auto& d : dryMinimum) d.reset();
+            for (auto& d : refMinimum) d.reset();
+            for (auto& ch : lrLow)  for (auto& b : ch) b.reset();
+            for (auto& ch : lrHigh) for (auto& b : ch) b.reset();
+            for (auto& b : subLpMin) b.reset();
+            for (auto& b : sideHp) b.reset();
+            subShelf.reset();
+        }
+
         double fs = 48000.0;
-        int firLength = 2047, firBlock = 2048, latency = 0, currentXover = -1;
+        bool linearPhase = true;
+        int firLength = 2047, firBlock = 2048, latencyLinear = 0, latencyMinimum = 0, currentXover = -1;
         float xoverHz = 140.0f;
         std::vector<float> kernels[numCrossovers];
 
         FirConvolver conv[2], subConv;
-        DelayLine highDelay[2], lowDelay[2], directHigh[2], dryDelay[2];
+        DelayLine highDelay[2], lowDelay[2], directHigh[2], dryLinear[2], dryMinimum[2], refMinimum[2];
         Oversampler4 os[2];
+        Saturator sat[2][numSatModes];
         Biquad residualHp[2], bodyF[2];
+        Biquad lrLow[2][2], lrHigh[2][2], sideHp[2], subLpMin[2], subShelf;
 
         double envCoef = 0, slowCoef = 0, fastRel = 0, fastAtt = 0, compCoef = 0, smooth = 0;
         double subEnvCoef = 0, subAtt = 0, subRel = 0;
         double env = 1e-6, slowEnv = 1e-6, fastEnv = 0;
         double pIn = 1e-9, pOut = 1e-9, compGain = 1.0;
-        double pSub = 1e-12, pBody = 1e-12, subCut = 0;
+        double pSub = 1e-12, pBody = 1e-12, subCut = 0, appliedShelf = 0;
         double residualPower = 1e-12, highPower = 1e-12;
         double charNow = 0, focusNow = 0, bypassNow = 0;
+        int activeMode = (int) SatMode::console, previousMode = (int) SatMode::console;
+        double modeFade = 1.0, modeStep = 0.001;
+        double phaseGain = 1.0, phaseOutStep = 0.01, phaseInStep = 0.01;
+        int pendingPhase = -1, shelfCounter = 0;
     };
 }
