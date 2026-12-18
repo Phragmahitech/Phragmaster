@@ -299,7 +299,7 @@ int main()
                     for (size_t i = n / 2; i < n; ++i)
                     {
                         const double ph = std::fmod ((double) (i - (size_t) lat), beat) / fs;
-                        if (ph > 0.005 && ph < 0.06) { ek += (double) x[i] * x[i]; ++nk; }
+                        if (ph > 0.004 && ph < 0.03) { ek += (double) x[i] * x[i]; ++nk; }
                         if (ph > 0.15 && ph < 0.3)  { eb += (double) x[i] * x[i]; ++nb; }
                     }
                     kick = 10.0 * std::log10 (ek / (double) nk); bass = 10.0 * std::log10 (eb / (double) nb);
